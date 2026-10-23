@@ -246,6 +246,28 @@ static void test_group_equal(HANDLE Handle, PSID expected, int line)
     HeapFree(GetProcessHeap(), 0, queriedSD);
 }
 
+static void test_CopySid(void)
+{
+    SID_IDENTIFIER_AUTHORITY nt_auth = { SECURITY_NT_AUTHORITY };
+    char src_buffer[SECURITY_MAX_SID_SIZE], dst_buffer[SECURITY_MAX_SID_SIZE];
+    PSID src = (PSID)src_buffer, dst = (PSID)dst_buffer;
+    BOOL ret;
+
+    ret = InitializeSid(src, &nt_auth, 1);
+    ok(ret, "InitializeSid failed with error %ld\n", GetLastError());
+    *GetSidSubAuthority(src, 0) = SECURITY_LOCAL_SYSTEM_RID;
+
+    SetLastError(0xdeadbeef);
+    ret = CopySid(GetLengthSid(src), dst, src);
+    ok(ret, "CopySid failed with error %ld\n", GetLastError());
+    ok(EqualSid(src, dst), "SIDs are not equal %s != %s\n", debugstr_sid(src), debugstr_sid(dst));
+
+    SetLastError(0xdeadbeef);
+    ret = CopySid(GetLengthSid(src) - 1, dst, src);
+    ok(!ret, "CopySid succeeded\n");
+    ok(GetLastError() == ERROR_INSUFFICIENT_BUFFER, "got error %ld\n", GetLastError());
+}
+
 static void test_ConvertStringSidToSid(void)
 {
     struct sidRef refs[] = {
@@ -9102,6 +9124,7 @@ START_TEST(security)
         return;
     }
     test_kernel_objects_security();
+    test_CopySid();
     test_ConvertStringSidToSid();
     test_trustee();
     test_allocateLuid();

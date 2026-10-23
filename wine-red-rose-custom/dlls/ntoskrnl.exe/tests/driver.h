@@ -53,8 +53,8 @@ static const char teststr[] = "Wine is not an emulator";
 
 struct test_data
 {
-    int running_under_wine;
-    int winetest_report_success;
+    bool running_under_wine;
+    bool winetest_report_success;
     int winetest_debug;
     LONG successes;
     LONG failures;

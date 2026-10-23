@@ -555,6 +555,25 @@ BOOL WINAPI GetNamedPipeServerSessionId( HANDLE pipe, ULONG *id )
 }
 
 /***********************************************************************
+ *           GetNamedPipeClientComputerNameA  (KERNEL32.@)
+ */
+BOOL WINAPI GetNamedPipeClientComputerNameA( HANDLE pipe, LPSTR name, ULONG name_length )
+{
+    ULONG name_length_w = name_length * sizeof(WCHAR);
+    WCHAR *name_w = HeapAlloc(GetProcessHeap(), 0, name_length_w);
+    BOOL ret;
+
+    TRACE( "%p, %p, %lu\n", pipe, name, name_length );
+
+    if ((ret = GetNamedPipeClientComputerNameW( pipe, name_w, name_length_w)))
+        WideCharToMultiByte(CP_ACP, 0, name_w, -1, name, name_length, NULL, NULL);
+
+    HeapFree(GetProcessHeap(), 0, name_w);
+
+    return ret;
+}
+
+/***********************************************************************
  *           GetNamedPipeHandleStateA  (KERNEL32.@)
  */
 BOOL WINAPI GetNamedPipeHandleStateA(

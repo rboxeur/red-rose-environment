@@ -25,6 +25,8 @@
 #include "winbase.h"
 #include "winerror.h"
 #include "winnls.h"
+#include "winuser.h"
+#include "winternl.h"
 
 static CHAR string[MAX_PATH];
 #define ok_w(res, format, szString) \
@@ -675,6 +677,291 @@ static void test_GetComputerNameExW(void)
     ok(!ret && error == ERROR_MORE_DATA, "GetComputerNameExW should have failed with ERROR_MORE_DATA instead of %ld\n", error);
 }
 
+static BOOL cp_normalize(UINT codepage, WCHAR w[32])
+{
+    char a[32];
+    BOOL used_default_char;
+    WideCharToMultiByte(codepage, 0, w, -1, a, 32, NULL, &used_default_char);
+    MultiByteToWideChar(codepage, 0, a, -1, w, 32);
+    return used_default_char;
+}
+
+static BOOL is_ascii(const WCHAR *str)
+{
+    while (*str)
+    {
+        if (*str >= 0x80)
+            return FALSE;
+        str++;
+    }
+    return TRUE;
+}
+
+static void test_DnsHostnameToComputerName(void)
+{
+    static const WCHAR filler_w[32] = L"###############################";
+    static const char filler_a[32] = "###############################";
+    static const struct
+    {
+        const WCHAR *dns_name;
+        DWORD size;
+        const WCHAR *expect_name;
+        DWORD expect_len;
+        DWORD error;
+    }
+    tests[] =
+    {
+        { L"", -1, L"", -1, ERROR_INVALID_COMPUTERNAME },
+        { L"", 0, filler_w, 0, ERROR_INVALID_COMPUTERNAME },
+        { L"www.winehq.org", -1, L"WWW.WINEHQ.ORG", -1 },
+        { L".winehq.org", -1, L".WINEHQ.ORG", -1, ERROR_INVALID_COMPUTERNAME },
+        { L".winehq.org", 0, filler_w, 0, ERROR_INVALID_COMPUTERNAME },
+        { L"https://www.winehq.org/", -1, L"HTTPS://WWW.WIN", -1 },
+        { L"marvinthedepressedrobot", -1, L"MARVINTHEDEPRES", -1 },
+        { L"marvin", 0, filler_w, 6, ERROR_MORE_DATA },
+        { L"marvin", 1, L"", 6, ERROR_MORE_DATA },
+        { L"marvin", 5, L"MARV", 6, ERROR_MORE_DATA },
+        { L"marvin", 6, L"MARVI", 6, ERROR_MORE_DATA },
+        { L"marvin", 7, L"MARVIN", 6 },
+        { L"universit\xe4t.de", -1, L"UNIVERSIT\xc4T.DE", -1 },
+        { L"qq.\x4e2d\x56fd", -1, L"QQ.\x4e2d\x56fd", -1 },
+        { L"\xc2a4\xd0c0\xbc85\xc2a4.com", -1, L"\xc2a4\xd0c0\xbc85\xc2a4.COM", -1 },
+        { L"\xd83d\xdca9.la", -1, L"\xd83d\xdca9.LA", -1 },
+    };
+    WCHAR dns_name_w[32];
+    WCHAR host_name_w[32];
+    WCHAR expect_name_w[32];
+    char dns_name_a[32];
+    char host_name_a[32];
+    char expect_name_a[32];
+    DWORD len, expect_len, expect_error;
+    BOOL res, expect_res, used_default_char;
+    RTL_OSVERSIONINFOEXW win_ver;
+    BOOL is_win11;
+    WCHAR *dot;
+    int i;
+
+    /* Windows crashes if any of the arguments is null */
+    len = MAX_COMPUTERNAME_LENGTH + 1;
+    if (0) DnsHostnameToComputerNameExW(NULL, host_name_w, &len);
+    if (0) DnsHostnameToComputerNameW(NULL, host_name_w, &len);
+    if (0) DnsHostnameToComputerNameA(NULL, host_name_a, &len);
+    if (0) DnsHostnameToComputerNameExW(L"marvin", NULL, &len);
+    if (0) DnsHostnameToComputerNameW(L"marvin", NULL, &len);
+    if (0) DnsHostnameToComputerNameA("marvin", NULL, &len);
+    if (0) DnsHostnameToComputerNameExW(L"marvin", host_name_w, NULL);
+    if (0) DnsHostnameToComputerNameW(L"marvin", host_name_w, NULL);
+    if (0) DnsHostnameToComputerNameA("marvin", host_name_a, NULL);
+
+    win_ver.dwOSVersionInfoSize = sizeof(win_ver);
+    RtlGetVersion(&win_ver);
+    is_win11 = (win_ver.dwMajorVersion == 10 && win_ver.dwBuildNumber >= 22000);
+    if (is_win11)
+        win_skip("DnsHostnameToComputerName[AW] turns non-ASCII characters into random garbage on Windows 11\n");
+
+    for (i = 0; i < ARRAY_SIZE(tests); i++)
+    {
+        winetest_push_context("%d", i);
+
+        winetest_push_context("DnsHostnameToComputerNameExW");
+        if (tests[i].size < wcslen(tests[i].dns_name))
+        {
+            wcscpy(expect_name_w, filler_w);
+            expect_len = wcslen(tests[i].dns_name);
+            expect_res = FALSE;
+            expect_error = ERROR_MORE_DATA;
+        }
+        else
+        {
+            wcscpy(expect_name_w, tests[i].expect_name);
+            expect_len = tests[i].expect_len != -1 ? tests[i].expect_len : wcslen(expect_name_w);
+            expect_res = TRUE;
+            expect_error = 0xdeadbeef;
+        }
+        wcscpy(host_name_w, filler_w);
+        SetLastError(0xdeadbeef);
+        len = tests[i].size != -1 ? tests[i].size : ARRAY_SIZE(host_name_w);
+        res = DnsHostnameToComputerNameExW(tests[i].dns_name, host_name_w, &len);
+        ok(res == expect_res, "returned %u, expected %u\n", res, expect_res);
+        ok(GetLastError() == expect_error, "expected error %lu, got %lu\n", expect_error, GetLastError());
+        ok(!wcscmp(host_name_w, expect_name_w),
+           "expected %s, got %s\n", debugstr_w(expect_name_w), debugstr_w(host_name_w));
+        ok(len == expect_len, "expected length %lu got length %lu\n", expect_len, len);
+        winetest_pop_context();
+
+        winetest_push_context("DnsHostnameToComputerNameW");
+        wcscpy(expect_name_w, tests[i].expect_name);
+        if ((dot = wcschr(expect_name_w, '.'))) *dot = 0;
+        used_default_char = cp_normalize(CP_OEMCP, expect_name_w);
+        if (tests[i].error || used_default_char)
+        {
+            wcscpy(expect_name_w, filler_w);
+            expect_len = tests[i].expect_len != -1 ? tests[i].expect_len : ARRAY_SIZE(host_name_w);
+            expect_res = FALSE;
+            expect_error = tests[i].error ? tests[i].error : ERROR_INVALID_COMPUTERNAME;
+        }
+        else
+        {
+            expect_len = wcslen(expect_name_w);
+            expect_res = TRUE;
+            expect_error = 0xdeadbeef;
+        }
+        wcscpy(host_name_w, filler_w);
+        SetLastError(0xdeadbeef);
+        len = tests[i].size != -1 ? tests[i].size : ARRAY_SIZE(host_name_w);
+        res = DnsHostnameToComputerNameW(tests[i].dns_name, host_name_w, &len);
+        ok(res == expect_res, "returned %u, expected %u\n", res, expect_res);
+        ok(GetLastError() == expect_error, "expected error %lu, got %lu\n", expect_error, GetLastError());
+        ok(!wcscmp(host_name_w, expect_name_w) || broken(is_win11 && !is_ascii(tests[i].expect_name)),
+           "expected %s, got %s\n", debugstr_w(expect_name_w), debugstr_w(host_name_w));
+        ok(len == expect_len, "expected length %lu got length %lu\n", expect_len, len);
+        winetest_pop_context();
+
+        winetest_push_context("DnsHostnameToComputerNameA");
+        wcscpy(expect_name_w, tests[i].expect_name);
+        cp_normalize(CP_ACP, expect_name_w);
+        if ((dot = wcschr(expect_name_w, '.'))) *dot = 0;
+        used_default_char = cp_normalize(CP_OEMCP, expect_name_w);
+        if (tests[i].error == ERROR_MORE_DATA)
+        {
+            if (tests[i].size)
+            {
+                WideCharToMultiByte(CP_ACP, 0, expect_name_w, -1, expect_name_a, sizeof(expect_name_a), NULL, NULL);
+                expect_len = strlen(expect_name_a) + 1;
+            }
+            else
+            {
+                strcpy(expect_name_a, filler_a);
+                expect_len = 0;
+            }
+            expect_res = FALSE;
+            expect_error = ERROR_MORE_DATA;
+        }
+        else if (tests[i].error || used_default_char)
+        {
+            strcpy(expect_name_a, filler_a);
+            expect_len = tests[i].expect_len != -1 ? tests[i].expect_len : sizeof(host_name_a);
+            expect_res = FALSE;
+            expect_error = ERROR_INVALID_COMPUTERNAME;
+        }
+        else
+        {
+            WideCharToMultiByte(CP_ACP, 0, expect_name_w, -1, expect_name_a, sizeof(expect_name_a), NULL, NULL);
+            expect_len = strlen(expect_name_a);
+            expect_res = TRUE;
+            expect_error = 0xdeadbeef;
+        }
+        WideCharToMultiByte(CP_ACP, 0, tests[i].dns_name, -1, dns_name_a, sizeof(dns_name_a), NULL, NULL);
+        strcpy(host_name_a, filler_a);
+        SetLastError(0xdeadbeef);
+        len = tests[i].size != -1 ? tests[i].size : sizeof(host_name_a);
+        res = DnsHostnameToComputerNameA(dns_name_a, host_name_a, &len);
+        ok(res == expect_res, "returned %u, expected %u\n", res, expect_res);
+        ok(GetLastError() == expect_error, "expected error %lu, got %lu\n", expect_error, GetLastError());
+        todo_wine_if(tests[i].error == ERROR_MORE_DATA && tests[i].size)
+        {
+            ok(!strcmp(host_name_a, expect_name_a) || broken(is_win11 && !is_ascii(tests[i].expect_name)),
+               "expected %s, got %s\n", debugstr_a(expect_name_a), debugstr_a(host_name_a));
+        }
+        todo_wine_if(tests[i].error == ERROR_MORE_DATA)
+            ok(len == expect_len, "expected length %lu got length %lu\n", expect_len, len);
+        winetest_pop_context();
+
+        winetest_pop_context();
+    }
+
+    for (i = 0; i < 0x10000; i++)
+    {
+        swprintf(dns_name_w, ARRAY_SIZE(dns_name_w), L"A%lcZ", i);
+        WideCharToMultiByte(CP_ACP, 0, dns_name_w, -1, dns_name_a, sizeof(dns_name_a), NULL, NULL);
+
+        winetest_push_context("DnsHostnameToComputerNameExW %04X %s", i, debugstr_w(dns_name_w));
+        wcscpy(expect_name_w, dns_name_w);
+        CharUpperW(expect_name_w);
+        expect_len = wcslen(expect_name_w);
+        wcscpy(host_name_w, filler_w);
+        SetLastError(0xdeadbeef);
+        len = ARRAY_SIZE(host_name_w);
+        res = DnsHostnameToComputerNameExW(dns_name_w, host_name_w, &len);
+        ok(res, "failed\n");
+        ok(GetLastError() == 0xdeadbeef, "expected error 0xdeadbeef, got %lu\n", GetLastError());
+        ok(!wcscmp(host_name_w, expect_name_w), "expected %s, got %s\n", debugstr_w(expect_name_w), debugstr_w(host_name_w));
+        ok(len == expect_len, "expected length %lu got length %lu\n", expect_len, len);
+        winetest_pop_context();
+
+        if (is_win11 && i >= 0x80)
+            continue;
+
+        winetest_push_context("DnsHostnameToComputerNameW %04X %s", i, debugstr_w(dns_name_w));
+        wcscpy(expect_name_w, dns_name_w);
+        if ((dot = wcschr(expect_name_w, '.'))) *dot = 0;
+        used_default_char = cp_normalize(CP_OEMCP, expect_name_w);
+        if (!used_default_char || (i >= HIGH_SURROGATE_START && i <= LOW_SURROGATE_END && GetOEMCP() == CP_UTF8))
+        {
+            CharUpperW(expect_name_w);
+            used_default_char = cp_normalize(CP_OEMCP, expect_name_w);
+        }
+        if (!used_default_char)
+        {
+            expect_len = wcslen(expect_name_w);
+            expect_res = TRUE;
+            expect_error = 0xdeadbeef;
+        }
+        else
+        {
+            wcscpy(expect_name_w, filler_w);
+            expect_len = ARRAY_SIZE(host_name_w);
+            expect_res = FALSE;
+            expect_error = ERROR_INVALID_COMPUTERNAME;
+        }
+        wcscpy(host_name_w, filler_w);
+        SetLastError(0xdeadbeef);
+        len = ARRAY_SIZE(host_name_w);
+        res = DnsHostnameToComputerNameW(dns_name_w, host_name_w, &len);
+        todo_wine_if(i >= HIGH_SURROGATE_START && i <= LOW_SURROGATE_END && GetOEMCP() == CP_UTF8)
+        {
+            ok(res == expect_res, "returned %u, expected %u\n", res, expect_res);
+            ok(GetLastError() == expect_error, "expected error %lu, got %lu\n", expect_error, GetLastError());
+            ok(!wcscmp(host_name_w, expect_name_w), "expected %s, got %s\n", debugstr_w(expect_name_w), debugstr_w(host_name_w));
+            ok(len == expect_len, "expected length %lu got length %lu\n", expect_len, len);
+        }
+        winetest_pop_context();
+
+        winetest_push_context("DnsHostnameToComputerNameA %04X %s", i, debugstr_a(dns_name_a));
+        MultiByteToWideChar(CP_ACP, 0, dns_name_a, -1, expect_name_w, ARRAY_SIZE(expect_name_w));
+        if ((dot = wcschr(expect_name_w, '.'))) *dot = 0;
+        used_default_char = cp_normalize(CP_OEMCP, expect_name_w);
+        if (!used_default_char)
+        {
+            CharUpperW(expect_name_w);
+            used_default_char = cp_normalize(CP_OEMCP, expect_name_w);
+        }
+        if (!used_default_char)
+        {
+            WideCharToMultiByte(CP_ACP, 0, expect_name_w, -1, expect_name_a, sizeof(expect_name_a), NULL, NULL);
+            expect_len = strlen(expect_name_a);
+            expect_res = TRUE;
+            expect_error = 0xdeadbeef;
+        }
+        else
+        {
+            strcpy(expect_name_a, filler_a);
+            expect_len = sizeof(host_name_a);
+            expect_res = FALSE;
+            expect_error = ERROR_INVALID_COMPUTERNAME;
+        }
+        strcpy(host_name_a, filler_a);
+        SetLastError(0xdeadbeef);
+        len = sizeof(host_name_a);
+        res = DnsHostnameToComputerNameA(dns_name_a, host_name_a, &len);
+        ok(res == expect_res, "returned %u, expected %u\n", res, expect_res);
+        ok(GetLastError() == expect_error, "expected error %lu, got %lu\n", expect_error, GetLastError());
+        ok(!strcmp(host_name_a, expect_name_a), "expected %s, got %s\n", debugstr_a(expect_name_a), debugstr_a(host_name_a));
+        ok(len == expect_len, "expected length %lu got length %lu\n", expect_len, len);
+        winetest_pop_context();
+    }
+}
+
 static void test_GetEnvironmentStringsW(void)
 {
     PWCHAR env1;
@@ -776,6 +1063,8 @@ START_TEST(environ)
 {
     init_functionpointers();
 
+    trace("CP_ACP is %u, CP_OEMCP is %u\n", GetACP(), GetOEMCP());
+
     test_Predefined();
     test_GetSetEnvironmentVariableA();
     test_GetSetEnvironmentVariableW();
@@ -784,6 +1073,7 @@ START_TEST(environ)
     test_GetComputerName();
     test_GetComputerNameExA();
     test_GetComputerNameExW();
+    test_DnsHostnameToComputerName();
     test_GetEnvironmentStringsW();
     test_SetEnvironmentStrings();
 }

@@ -217,7 +217,7 @@ BOOL AddToEnumList(IEnumIDListImpl *list, LPITEMIDLIST pidl);
 /* Enumerates the folders and/or files (depending on dwFlags) in lpszPath and
  * adds them to the already-created list.
  */
-BOOL CreateFolderEnumList(IEnumIDListImpl *list, LPCWSTR lpszPath, DWORD dwFlags);
+BOOL CreateFolderEnumList(IEnumIDListImpl *list, LPCWSTR lpszPath, DWORD dwFlags, BOOL allusers);
 
 enum tid_t {
     NULL_tid,

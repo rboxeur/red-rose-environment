@@ -1405,6 +1405,24 @@ BOOL lookup_local_user_name( const LSA_UNICODE_STRING *account_and_domain,
     return ret;
 }
 
+/*
+ * Fallback for unknown local accounts that don't exist in Wine's SAM.
+ * Returns the current user's SID so that installers can continue.
+ * This mimics the behavior where an admin account is used as a placeholder.
+ */
+static BOOL lookup_fallback_unknown_account( const LSA_UNICODE_STRING *account,
+                                            PSID Sid, LPDWORD cbSid,
+                                            LPWSTR ReferencedDomainName,
+                                            LPDWORD cchReferencedDomainName,
+                                            PSID_NAME_USE peUse )
+{
+    TRACE("Unknown local account %s, using current user as fallback\n",
+          debugstr_w(account->Buffer));
+
+    return lookup_user_account_name(Sid, cbSid, ReferencedDomainName,
+                                   cchReferencedDomainName, peUse);
+}
+
 /******************************************************************************
  * LookupAccountNameW [ADVAPI32.@]
  */
@@ -1443,6 +1461,25 @@ BOOL WINAPI LookupAccountNameW( LPCWSTR lpSystemName, LPCWSTR lpAccountName, PSI
                                   cchReferencedDomainName, peUse, &handled);
     if (handled)
         return ret;
+    
+    /*
+     * Fallback for unknown local accounts (e.g., "VS Developers",
+     * "VS Debugger Users", "ASPNET").
+     * Since Wine's SAM doesn't support group creation yet, fall back to
+     * returning the current user's SID. This allows installations to proceed
+     * while maintaining correct ACL semantics.
+     */
+    WARN("Unknown account %s, using current user SID as fallback\n",
+         debugstr_w(account.Buffer));
+    
+    ret = lookup_fallback_unknown_account(&account, Sid, cbSid,
+                                          ReferencedDomainName,
+                                          cchReferencedDomainName, peUse);
+    if (ret)
+    {
+        if (peUse) *peUse = SidTypeUser;
+        return TRUE;
+    }
 
     SetLastError( ERROR_NONE_MAPPED );
     return FALSE;

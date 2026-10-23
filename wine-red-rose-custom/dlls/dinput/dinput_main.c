@@ -74,6 +74,7 @@ static HWND di_em_win;
 static HANDLE dinput_thread;
 static UINT input_thread_user_count;
 static struct input_thread_state *input_thread_state;
+static HANDLE stop_event;
 
 static CRITICAL_SECTION dinput_hook_crit;
 static CRITICAL_SECTION_DEBUG dinput_critsect_debug =
@@ -175,7 +176,7 @@ static LRESULT CALLBACK cbt_hook_proc( int code, WPARAM wparam, LPARAM lparam )
     {
         CBTACTIVATESTRUCT *data = (CBTACTIVATESTRUCT *)lparam;
         handle_foreground_lost( data->hWndActive );
-        SendMessageW( di_em_win, INPUT_THREAD_NOTIFY, NOTIFY_REFRESH_DEVICES, 0 );
+        SendNotifyMessageW( di_em_win, INPUT_THREAD_NOTIFY, NOTIFY_REFRESH_DEVICES, 0 );
     }
 
     return CallNextHookEx( 0, code, wparam, lparam );
@@ -404,6 +405,9 @@ static DWORD WINAPI dinput_thread_proc( void *params )
     DestroyWindow( di_em_win );
     di_em_win = NULL;
 
+    if (stop_event)
+        SetEvent( stop_event );
+
     if (this_module != NULL) FreeLibraryAndExitThread( this_module, 0 );
     return 0;
 }
@@ -465,8 +469,11 @@ void input_thread_remove_user(void)
     {
         TRACE( "Stopping input thread.\n" );
 
+        if (!(stop_event = CreateEventW( NULL, FALSE, FALSE, NULL )))
+            ERR( "Failed to create stop event, error %lu\n", GetLastError() );
         SendMessageW( di_em_win, INPUT_THREAD_NOTIFY, NOTIFY_THREAD_STOP, 0 );
-        WaitForSingleObject( dinput_thread, INFINITE );
+        WaitForSingleObject( stop_event, INFINITE );
+        CloseHandle( stop_event );
         CloseHandle( dinput_thread );
         dinput_thread = NULL;
     }

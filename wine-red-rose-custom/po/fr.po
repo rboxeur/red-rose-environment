@@ -14228,7 +14228,7 @@ msgstr ""
 msgid "%1: File Not Found\n"
 msgstr "%1 : fichier non trouvé\n"
 
-#: programs/attrib/attrib.rc:50
+#: programs/attrib/attrib.rc:51
 msgid ""
 "ATTRIB - Displays or changes file attributes.\n"
 "\n"
@@ -14269,6 +14269,12 @@ msgstr ""
 "  /S  Traite les fichiers correspondants dans le dossier courant\n"
 "      et tous les sous-dossiers.\n"
 "  /D  Traite également les dossiers.\n"
+
+#: programs/attrib/attrib.rc:32
+#, fuzzy
+#| msgid "Parameter error\n"
+msgid "Parameter format not correct\n"
+msgstr "Erreur de paramètre\n"
 
 #: programs/chcp.com/chcp.rc:28
 msgid "Active code page: %1!u!\n"
@@ -18199,10 +18205,9 @@ msgid "Mem Usage"
 msgstr "Mémoire"
 
 #: programs/tasklist/tasklist.rc:35
-#, fuzzy
-#| msgid "OK"
+msgctxt "unit: kibibytes"
 msgid "K"
-msgstr "OK"
+msgstr "K"
 
 #: programs/tasklist/tasklist.rc:36
 #, fuzzy

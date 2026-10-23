@@ -1671,11 +1671,12 @@ static HRESULT WINAPI d3dx9_mesh_OptimizeInplace(ID3DXMesh *iface, DWORD flags, 
         return E_NOTIMPL;
     }
 
+    dword_indices = malloc(This->numfaces * 3 * sizeof(DWORD));
+    if (!dword_indices) return E_OUTOFMEMORY;
+
     hr = iface->lpVtbl->LockIndexBuffer(iface, 0, &indices);
     if (FAILED(hr)) goto cleanup;
 
-    dword_indices = malloc(This->numfaces * 3 * sizeof(DWORD));
-    if (!dword_indices) return E_OUTOFMEMORY;
     if (This->options & D3DXMESH_32BIT) {
         memcpy(dword_indices, indices, This->numfaces * 3 * sizeof(DWORD));
     } else {
@@ -3152,7 +3153,7 @@ static HRESULT parse_skin_mesh_header(ID3DXFileData *filedata, struct mesh_data 
 static HRESULT parse_skin_weights_info(ID3DXFileData *filedata, struct mesh_data *mesh_data, DWORD flags)
 {
     unsigned int index = mesh_data->skin_weights_info_count;
-    unsigned int influence_count;
+    uint32_t influence_count;
     const char *name;
     const BYTE *data;
     SIZE_T data_size;
@@ -3171,6 +3172,13 @@ static HRESULT parse_skin_weights_info(ID3DXFileData *filedata, struct mesh_data
 
     if (FAILED(hr = filedata->lpVtbl->Lock(filedata, &data_size, (const void **)&data)))
         return hr;
+
+    if (data_size < sizeof(name) + sizeof(influence_count))
+    {
+        WARN("Truncated data (%Id bytes).\n", data_size);
+        filedata->lpVtbl->Unlock(filedata);
+        return E_FAIL;
+    }
 
     /* FIXME: String will have to be retrieved directly instead of through a
      * pointer once our ID3DXFileData implementation is fixed. */

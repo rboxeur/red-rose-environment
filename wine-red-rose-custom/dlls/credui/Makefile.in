@@ -1,7 +1,7 @@
 EXTRADEFS = -D_CREDUI_
 MODULE    = credui.dll
 IMPORTLIB = credui
-IMPORTS   = comctl32 user32 advapi32
+IMPORTS   = comctl32 user32 advapi32 secur32
 
 EXTRADLLFLAGS = -Wb,--prefer-native
 

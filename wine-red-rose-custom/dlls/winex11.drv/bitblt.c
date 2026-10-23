@@ -936,6 +936,8 @@ static void free_ximage_bits( struct gdi_image_bits *bits )
     XFree( bits->ptr );
 }
 
+/* only for use on sanitized BITMAPINFO structures,
+ * keep other copies of get_dib_info_size in sync. */
 static inline int get_dib_info_size( const BITMAPINFO *info, UINT coloruse )
 {
     if (info->bmiHeader.biCompression == BI_BITFIELDS)

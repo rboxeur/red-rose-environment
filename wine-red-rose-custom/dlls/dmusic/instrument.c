@@ -658,7 +658,7 @@ HRESULT instrument_create_from_soundfont(struct soundfont *soundfont, UINT index
     This->header.Locale.ulBank = (preset->bank & 0x7f) | ((preset->bank << 1) & 0x7f00);
     This->header.Locale.ulInstrument = preset->preset;
     MultiByteToWideChar(CP_ACP, 0, preset->name, strlen(preset->name) + 1,
-            desc->wszName, sizeof(desc->wszName));
+            desc->wszName, ARRAY_SIZE(desc->wszName));
 
     for (i = preset->bag_ndx; SUCCEEDED(hr) && i < (preset + 1)->bag_ndx; i++)
     {

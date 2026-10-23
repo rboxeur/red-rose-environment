@@ -1661,6 +1661,14 @@ static void test_midi(void)
         0x3c,                   /* event data, middle C */
         0x0,
     };
+    DMUS_OBJECTDESC collection_desc =
+    {
+        .dwSize = sizeof(DMUS_OBJECTDESC),
+        .dwValidData = DMUS_OBJ_OBJECT | DMUS_OBJ_CLASS,
+        .guidClass = CLSID_DirectMusicCollection,
+        .guidObject = GUID_DefaultGMCollection,
+    };
+    IDirectMusicCollection *collection = NULL;
     IDirectMusicSegment8 *segment = NULL;
     IDirectMusicTrack *track = NULL;
     IDirectMusicLoader8 *loader;
@@ -1673,9 +1681,11 @@ static void test_midi(void)
     ULARGE_INTEGER position = { .QuadPart = 0 };
     WCHAR test_mid[MAX_PATH], bogus_mid[MAX_PATH];
     HRESULT hr;
+    DWORD chan;
     ULONG ret;
+    ULONG ref;
     DWORD track_length, trace2_length;
-    MUSIC_TIME next;
+    MUSIC_TIME next, start_time;
     DMUS_PMSG *msg;
     DMUS_NOTE_PMSG *note;
     DMUS_MIDI_PMSG *midi;
@@ -1709,6 +1719,18 @@ static void test_midi(void)
     hr = CoCreateInstance(&CLSID_DirectMusicLoader, NULL, CLSCTX_INPROC_SERVER,
             &IID_IDirectMusicLoader8, (void **)&loader);
     ok(hr == S_OK, "got %#lx\n", hr);
+
+    hr = IDirectMusicLoader8_GetObject(loader, &collection_desc, &IID_IDirectMusicCollection,
+            (void **)&collection);
+    ok(hr == S_OK, "got %#lx\n", hr);
+
+    if (FAILED(hr))
+    {
+        winetest_skip("Failed to load music collection, skipping tests. Are soundfonts installed?\n");
+        IDirectMusicLoader_Release(loader);
+        return;
+    }
+
     hr = IDirectMusicLoader8_LoadObjectFromFile(loader, &CLSID_DirectMusicSegment,
             &IID_IDirectMusicSegment, test_mid, (void **)&segment);
     ok(hr == S_OK, "got %#lx\n", hr);
@@ -1926,7 +1948,10 @@ static void test_midi(void)
     /* now play the segment, and check produced messages */
     hr = IDirectMusicPerformance_Init(performance, NULL, 0, 0);
     ok(hr == S_OK, "got %#lx\n", hr);
-    hr = IDirectMusicPerformance_PlaySegment(performance, (IDirectMusicSegment *)segment, 0x800, 0, NULL);
+    hr = IDirectMusicPerformance_GetTime(performance, NULL, &start_time);
+    ok(hr == S_OK, "got %#lx\n", hr);
+    start_time += 1000;
+    hr = IDirectMusicPerformance_PlaySegment(performance, (IDirectMusicSegment *)segment, 0, start_time, NULL);
     ok(hr == S_OK, "got %#lx\n", hr);
 
     ret = test_tool_wait_message(tool, 500, (DMUS_PMSG **)&msg);
@@ -1939,7 +1964,7 @@ static void test_midi(void)
     ok(!ret, "got %#lx\n", ret);
     ok(msg->dwType == DMUS_PMSGT_PATCH, "got msg type %#lx, expected PATCH\n", msg->dwType);
     ok(msg->dwPChannel == 1, "got pchannel %lu, expected 1\n", msg->dwPChannel);
-    todo_wine ok(msg->mtTime == 23, "got mtTime %lu, expected 23\n", msg->mtTime);
+    todo_wine ok(msg->mtTime == start_time + 23, "got mtTime %lu, expected %lu\n", msg->mtTime, start_time + 23);
     patch = (DMUS_PATCH_PMSG *)msg;
     ok(patch->byInstrument == 0x30, "got instrument %#x, expected 0x30\n", patch->byInstrument);
     hr = IDirectMusicPerformance_FreePMsg(performance, msg);
@@ -1948,7 +1973,7 @@ static void test_midi(void)
     ret = test_tool_wait_message(tool, 500, (DMUS_PMSG **)&msg);
     ok(!ret, "got %#lx\n", ret);
     ok(msg->dwType == DMUS_PMSGT_NOTE, "got msg type %#lx, expected NOTE\n", msg->dwType);
-    ok(msg->mtTime == 24, "got mtTime %lu, expected 24\n", msg->mtTime);
+    ok(msg->mtTime == start_time + 24, "got mtTime %lu, expected %lu\n", msg->mtTime, start_time + 24);
     note = (DMUS_NOTE_PMSG *)msg;
     ok(note->bMidiValue == 0x3c, "got note %#x, expected 0x3c\n", note->bMidiValue);
     ok(note->bVelocity == 0x40, "got velocity %#x, expected 0x40\n", note->bVelocity);
@@ -1960,7 +1985,7 @@ static void test_midi(void)
     ret = test_tool_wait_message(tool, 500, (DMUS_PMSG **)&msg);
     ok(!ret, "got %#lx\n", ret);
     ok(msg->dwType == DMUS_PMSGT_NOTE, "got msg type %#lx, expected NOTE\n", msg->dwType);
-    ok(msg->mtTime == 49, "got mtTime %lu, expected 49\n", msg->mtTime);
+    ok(msg->mtTime == start_time + 49, "got mtTime %lu, expected %lu\n", msg->mtTime, start_time + 49);
     note = (DMUS_NOTE_PMSG *)msg;
     ok(note->bMidiValue == 0x3c, "got note %#x, expected 0x3c\n", note->bMidiValue);
     ok(note->bVelocity == 0x40, "got velocity %#x, expected 0x40\n", note->bVelocity);
@@ -1972,7 +1997,7 @@ static void test_midi(void)
     ret = test_tool_wait_message(tool, 500, (DMUS_PMSG **)&msg);
     ok(!ret, "got %#lx\n", ret);
     ok(msg->dwType == DMUS_PMSGT_NOTE, "got msg type %#lx, expected NOTE\n", msg->dwType);
-    ok(msg->mtTime == 74, "got mtTime %lu, expected 74\n", msg->mtTime);
+    ok(msg->mtTime == start_time + 74, "got mtTime %lu, expected %lu\n", msg->mtTime, start_time + 74);
     note = (DMUS_NOTE_PMSG *)msg;
     ok(note->bMidiValue == 0x3c, "got note %#x, expected 0x3c\n", note->bMidiValue);
     ok(note->bVelocity == 0x40, "got velocity %#x, expected 0x40\n", note->bVelocity);
@@ -1984,7 +2009,7 @@ static void test_midi(void)
     ret = test_tool_wait_message(tool, 500, (DMUS_PMSG **)&msg);
     ok(!ret, "got %#lx\n", ret);
     ok(msg->dwType == DMUS_PMSGT_NOTE, "got msg type %#lx, expected NOTE\n", msg->dwType);
-    ok(msg->mtTime == 124, "got mtTime %lu, expected 124\n", msg->mtTime);
+    ok(msg->mtTime == start_time + 124, "got mtTime %lu, expected %lu\n", msg->mtTime, start_time + 124);
     note = (DMUS_NOTE_PMSG *)msg;
     ok(note->bMidiValue == 0x3c, "got note %#x, expected 0x3c\n", note->bMidiValue);
     ok(note->bVelocity == 0x40, "got velocity %#x, expected 0x40\n", note->bVelocity);
@@ -1996,7 +2021,142 @@ static void test_midi(void)
     ret = test_tool_wait_message(tool, 500, (DMUS_PMSG **)&msg);
     ok(!ret, "got %#lx\n", ret);
     ok(msg->dwType == DMUS_PMSGT_MIDI, "got msg type %#lx, expected MIDI\n", msg->dwType);
-    ok(msg->mtTime == 649, "got mtTime %lu, expected 649\n", msg->mtTime);
+    ok(msg->mtTime == start_time + 649, "got mtTime %lu, expected %lu\n", msg->mtTime, start_time + 649);
+    ok(msg->dwPChannel == 1, "got pchannel %lu, expected 1\n", msg->dwPChannel);
+    midi = (DMUS_MIDI_PMSG *)msg;
+    ok(midi->bStatus == 0xb0, "got status %#x, expected 0xb1\n", midi->bStatus);
+    ok(midi->bByte1 == 0x07, "got byte1 %#x, expected 0x07\n", midi->bByte1);
+    ok(midi->bByte2 == 0x40, "got byte2 %#x, expected 0x40\n", midi->bByte2);
+    hr = IDirectMusicPerformance_FreePMsg(performance, msg);
+    ok(hr == S_OK, "got %#lx\n", hr);
+
+    /* wine generates an extra DIRTY event. */
+    ret = test_tool_wait_message(tool, 500, (DMUS_PMSG **)&msg);
+    todo_wine ok(ret == WAIT_TIMEOUT, "unexpected message\n");
+    if (!ret)
+    {
+        hr = IDirectMusicPerformance_FreePMsg(performance, msg);
+        ok(hr == S_OK, "got %#lx\n", hr);
+    }
+
+    hr = IDirectMusicPerformance_CloseDown(performance);
+    ok(hr == S_OK, "got %#lx\n", hr);
+    IDirectMusicPerformance_Release(performance);
+    IDirectMusicTool_Release(tool);
+
+    /* setting GUID_StandardMIDIFile enables the default bands */
+    hr = IDirectMusicSegment8_SetParam(segment, &GUID_StandardMIDIFile, -1, DMUS_SEG_ALLTRACKS, 0, NULL);
+    ok(hr == S_OK, "got %#lx\n", hr);
+
+    hr = test_tool_create(message_types, ARRAY_SIZE(message_types), &tool);
+    ok(hr == S_OK, "got %#lx\n", hr);
+
+    hr = CoCreateInstance(&CLSID_DirectMusicPerformance, NULL, CLSCTX_INPROC_SERVER,
+            &IID_IDirectMusicPerformance, (void **)&performance);
+    ok(hr == S_OK, "got %#lx\n", hr);
+
+    hr = CoCreateInstance(&CLSID_DirectMusicGraph, NULL, CLSCTX_INPROC_SERVER,
+            &IID_IDirectMusicGraph, (void **)&graph);
+    ok(hr == S_OK, "got %#lx\n", hr);
+    hr = IDirectMusicGraph_InsertTool(graph, (IDirectMusicTool *)tool, NULL, 0, -1);
+    ok(hr == S_OK, "got %#lx\n", hr);
+    hr = IDirectMusicPerformance_SetGraph(performance, graph);
+    ok(hr == S_OK, "got %#lx\n", hr);
+    IDirectMusicGraph_Release(graph);
+
+    /* now play the segment, and check produced messages */
+    hr = IDirectMusicPerformance_Init(performance, NULL, 0, 0);
+    ok(hr == S_OK, "got %#lx\n", hr);
+    hr = IDirectMusicPerformance_GetTime(performance, NULL, &start_time);
+    ok(hr == S_OK, "got %#lx\n", hr);
+    start_time += 1000;
+    hr = IDirectMusicPerformance_PlaySegment(performance, (IDirectMusicSegment *)segment, 0, start_time, NULL);
+    ok(hr == S_OK, "got %#lx\n", hr);
+
+    ret = test_tool_wait_message(tool, 500, (DMUS_PMSG **)&msg);
+    ok(!ret, "got %#lx\n", ret);
+    ok(msg->dwType == DMUS_PMSGT_DIRTY, "got %#lx, expected DIRTY\n", msg->dwType);
+    hr = IDirectMusicPerformance_FreePMsg(performance, msg);
+    ok(hr == S_OK, "got %#lx\n", hr);
+
+    for (chan = 0; chan < 16; ++chan)
+    {
+        if (chan == 1)
+            continue;
+
+        ret = test_tool_wait_message(tool, 500, (DMUS_PMSG **)&msg);
+        ok(!ret, "got %#lx\n", ret);
+        ok(msg->dwType == DMUS_PMSGT_PATCH, "got msg type %#lx, expected PATCH\n", msg->dwType);
+        ok(msg->dwPChannel == chan, "got pchannel %lu, expected %lu\n", msg->dwPChannel, chan);
+        ok(msg->mtTime == start_time, "got mtTime %lu, expected %lu\n", msg->mtTime, start_time);
+        patch = (DMUS_PATCH_PMSG *)msg;
+        ok(!patch->byInstrument, "got instrument %#x, expected 0\n", patch->byInstrument);
+        hr = IDirectMusicPerformance_FreePMsg(performance, msg);
+        ok(hr == S_OK, "got %#lx\n", hr);
+    }
+
+    ret = test_tool_wait_message(tool, 500, (DMUS_PMSG **)&msg);
+    ok(!ret, "got %#lx\n", ret);
+    ok(msg->dwType == DMUS_PMSGT_PATCH, "got msg type %#lx, expected PATCH\n", msg->dwType);
+    ok(msg->dwPChannel == 1, "got pchannel %lu, expected 1\n", msg->dwPChannel);
+    todo_wine ok(msg->mtTime == start_time + 23, "got mtTime %lu, expected %lu\n", msg->mtTime, start_time + 23);
+    patch = (DMUS_PATCH_PMSG *)msg;
+    ok(patch->byInstrument == 0x30, "got instrument %#x, expected 0x30\n", patch->byInstrument);
+    hr = IDirectMusicPerformance_FreePMsg(performance, msg);
+    ok(hr == S_OK, "got %#lx\n", hr);
+
+    ret = test_tool_wait_message(tool, 500, (DMUS_PMSG **)&msg);
+    ok(!ret, "got %#lx\n", ret);
+    ok(msg->dwType == DMUS_PMSGT_NOTE, "got msg type %#lx, expected NOTE\n", msg->dwType);
+    ok(msg->mtTime == start_time + 24, "got mtTime %lu, expected %lu\n", msg->mtTime, start_time + 24);
+    note = (DMUS_NOTE_PMSG *)msg;
+    ok(note->bMidiValue == 0x3c, "got note %#x, expected 0x3c\n", note->bMidiValue);
+    ok(note->bVelocity == 0x40, "got velocity %#x, expected 0x40\n", note->bVelocity);
+    ok(note->mtDuration == 600, "got mtDuration %lu, expected 600\n", note->mtDuration);
+    ok(note->dwPChannel == 1, "got pchannel %lu, expected 1\n", note->dwPChannel);
+    hr = IDirectMusicPerformance_FreePMsg(performance, msg);
+    ok(hr == S_OK, "got %#lx\n", hr);
+
+    ret = test_tool_wait_message(tool, 500, (DMUS_PMSG **)&msg);
+    ok(!ret, "got %#lx\n", ret);
+    ok(msg->dwType == DMUS_PMSGT_NOTE, "got msg type %#lx, expected NOTE\n", msg->dwType);
+    ok(msg->mtTime == start_time + 49, "got mtTime %lu, expected %lu\n", msg->mtTime, start_time + 49);
+    note = (DMUS_NOTE_PMSG *)msg;
+    ok(note->bMidiValue == 0x3c, "got note %#x, expected 0x3c\n", note->bMidiValue);
+    ok(note->bVelocity == 0x40, "got velocity %#x, expected 0x40\n", note->bVelocity);
+    ok(note->mtDuration == 50, "got mtDuration %lu, expected 50\n", note->mtDuration);
+    ok(note->dwPChannel == 1, "got pchannel %lu, expected 1\n", note->dwPChannel);
+    hr = IDirectMusicPerformance_FreePMsg(performance, msg);
+    ok(hr == S_OK, "got %#lx\n", hr);
+
+    ret = test_tool_wait_message(tool, 500, (DMUS_PMSG **)&msg);
+    ok(!ret, "got %#lx\n", ret);
+    ok(msg->dwType == DMUS_PMSGT_NOTE, "got msg type %#lx, expected NOTE\n", msg->dwType);
+    ok(msg->mtTime == start_time + 74, "got mtTime %lu, expected %lu\n", msg->mtTime, start_time + 74);
+    note = (DMUS_NOTE_PMSG *)msg;
+    ok(note->bMidiValue == 0x3c, "got note %#x, expected 0x3c\n", note->bMidiValue);
+    ok(note->bVelocity == 0x40, "got velocity %#x, expected 0x40\n", note->bVelocity);
+    ok(note->mtDuration == 1, "got mtDuration %lu, expected 1\n", note->mtDuration);
+    ok(note->dwPChannel == 1, "got pchannel %lu, expected 1\n", note->dwPChannel);
+    hr = IDirectMusicPerformance_FreePMsg(performance, msg);
+    ok(hr == S_OK, "got %#lx\n", hr);
+
+    ret = test_tool_wait_message(tool, 500, (DMUS_PMSG **)&msg);
+    ok(!ret, "got %#lx\n", ret);
+    ok(msg->dwType == DMUS_PMSGT_NOTE, "got msg type %#lx, expected NOTE\n", msg->dwType);
+    ok(msg->mtTime == start_time + 124, "got mtTime %lu, expected %lu\n", msg->mtTime, start_time + 124);
+    note = (DMUS_NOTE_PMSG *)msg;
+    ok(note->bMidiValue == 0x3c, "got note %#x, expected 0x3c\n", note->bMidiValue);
+    ok(note->bVelocity == 0x40, "got velocity %#x, expected 0x40\n", note->bVelocity);
+    ok(note->mtDuration == 1, "got mtDuration %ld, expected 1\n", note->mtDuration);
+    ok(note->dwPChannel == 1, "got pchannel %lu, expected 1\n", note->dwPChannel);
+    hr = IDirectMusicPerformance_FreePMsg(performance, msg);
+    ok(hr == S_OK, "got %#lx\n", hr);
+
+    ret = test_tool_wait_message(tool, 500, (DMUS_PMSG **)&msg);
+    ok(!ret, "got %#lx\n", ret);
+    ok(msg->dwType == DMUS_PMSGT_MIDI, "got msg type %#lx, expected MIDI\n", msg->dwType);
+    ok(msg->mtTime == start_time + 649, "got mtTime %lu, expected %lu\n", msg->mtTime, start_time + 649);
     ok(msg->dwPChannel == 1, "got pchannel %lu, expected 1\n", msg->dwPChannel);
     midi = (DMUS_MIDI_PMSG *)msg;
     ok(midi->bStatus == 0xb0, "got status %#x, expected 0xb1\n", midi->bStatus);
@@ -2020,6 +2180,8 @@ static void test_midi(void)
     IDirectMusicTool_Release(tool);
     IDirectMusicSegment_Release(segment);
     IDirectMusicLoader8_Release(loader);
+    ref = IDirectMusicCollection_Release(collection);
+    ok(!ref, "collection ref count got %ld expected 0\n", ref);
 }
 
 static void _add_track(IDirectMusicSegment8 *seg, REFCLSID class, const char *name, DWORD group)
@@ -4469,11 +4631,16 @@ static void test_band_track_play(void)
     hr = IDirectMusicPerformance_Init(performance, NULL, 0, 0);
     ok(hr == S_OK, "got %#lx\n", hr);
 
+    hr = IDirectMusicPerformance_AddPort(performance, NULL);
+    ok(hr == S_OK, "got %#lx\n", hr);
+
     hr = IDirectMusicPerformance_PlaySegment(performance, segment, 0x800, 0, NULL);
     ok(hr == S_OK, "got %#lx\n", hr);
 
     ret = test_tool_wait_message(tool, 500, &msg);
     ok(!ret, "got %#lx\n", ret);
+    if (ret) goto skip_tests;
+
     ok(msg->dwType == DMUS_PMSGT_DIRTY, "got %#lx\n", msg->dwType);
     hr = IDirectMusicPerformance_FreePMsg(performance, msg);
     ok(hr == S_OK, "got %#lx\n", hr);
@@ -4502,6 +4669,7 @@ static void test_band_track_play(void)
     hr = IDirectMusicPerformance_FreePMsg(performance, msg);
     ok(hr == S_OK, "got %#lx\n", hr);
 
+skip_tests:
     IDirectMusicSegment_Release(segment);
 
 

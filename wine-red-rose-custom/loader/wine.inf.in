@@ -2546,6 +2546,7 @@ HKLM,%CurrentVersion%\Telephony\Country List\998,"SameAreaRule",,"G"
 ; Wow64-only fake dlls
 [FakeDllsWow64]
 ; create some directories first
+11,drivers,
 11,mui,
 11,gecko\plugin,npmshtml.dll
 11,Speech\Common,sapi.dll

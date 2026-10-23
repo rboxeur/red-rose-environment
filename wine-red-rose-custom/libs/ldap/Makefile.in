@@ -1,6 +1,6 @@
 EXTLIB    = libldap.a
 EXTRAINCL = -I$(srcdir)/include
-EXTRADEFS = -D_TIMEVAL_DEFINED
+EXTRADEFS = -D_TIMEVAL_DEFINED -D__WINE_EXTENSIONS__
 
 SOURCES = \
 	liblber/bprint.c \

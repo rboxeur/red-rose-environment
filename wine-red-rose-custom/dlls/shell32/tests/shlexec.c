@@ -3082,6 +3082,30 @@ static void test_directory(void)
     SetCurrentDirectoryA(curdir);
 }
 
+static void test_guid(void)
+{
+    /* try to open My Computer's shell folder by its GUID */
+
+    BOOL result;
+    SHELLEXECUTEINFOW sei = {0};
+    sei.cbSize = sizeof(sei);
+    sei.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
+    sei.lpVerb = L"open";
+    sei.lpFile = L"::{20d04fe0-3aea-1069-a2d8-08002b30309d}";
+    sei.nShow = SW_HIDE;
+
+    result = ShellExecuteExW(&sei);
+    ok(result, "ShellExecuteExW failed\n");
+
+    /* kill the new subprocess if possible as cleanup */
+
+    if (sei.hProcess)
+    {
+        TerminateProcess(sei.hProcess, 0);
+        CloseHandle(sei.hProcess);
+    }
+}
+
 START_TEST(shlexec)
 {
 
@@ -3107,6 +3131,7 @@ START_TEST(shlexec)
     test_dde();
     test_dde_default_app();
     test_directory();
+    test_guid();
 
     cleanup_test();
 }

@@ -201,7 +201,8 @@ static HRESULT WINAPI stream_put_Position( _Stream *iface, ADO_LONGPTR pos )
     if (stream->state == adStateClosed) return MAKE_ADO_HRESULT( adErrObjectClosed );
     if (pos < 0) return MAKE_ADO_HRESULT( adErrInvalidArgument );
 
-    if ((hr = resize_buffer( stream, stream->pos )) != S_OK) return hr;
+    if (pos > stream->size)
+        if ((hr = resize_buffer( stream, pos )) != S_OK) return hr;
     stream->pos = pos;
     return S_OK;
 }
@@ -451,7 +452,7 @@ static HRESULT WINAPI stream_ReadText( _Stream *iface, LONG len, BSTR *ret )
     if (len < adReadLine) return MAKE_ADO_HRESULT( adErrInvalidArgument );
 
     if (len == adReadAll) len = (stream->size - stream->pos) / sizeof(WCHAR);
-    else len = min( len, stream->size - stream->pos / sizeof(WCHAR) );
+    else len = min( len, (stream->size - stream->pos) / sizeof(WCHAR) );
 
     if (!(str = SysAllocStringLen( NULL, len ))) return E_OUTOFMEMORY;
     memcpy( str, stream->buf + stream->pos, len * sizeof(WCHAR) );

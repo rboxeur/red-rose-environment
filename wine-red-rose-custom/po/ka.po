@@ -13520,7 +13520,7 @@ msgstr ""
 msgid "%1: File Not Found\n"
 msgstr "%1: ფაილი ვერ ვიპოვე\n"
 
-#: programs/attrib/attrib.rc:50
+#: programs/attrib/attrib.rc:51
 msgid ""
 "ATTRIB - Displays or changes file attributes.\n"
 "\n"
@@ -13541,6 +13541,12 @@ msgid ""
 "  /S  Processes matching files in the current folder and all subfolders.\n"
 "  /D  Processes folders as well.\n"
 msgstr ""
+
+#: programs/attrib/attrib.rc:32
+#, fuzzy
+#| msgid "Parameter error\n"
+msgid "Parameter format not correct\n"
+msgstr "პარამეტრის შეცდომა\n"
 
 #: programs/chcp.com/chcp.rc:28
 msgid "Active code page: %1!u!\n"
@@ -16772,8 +16778,9 @@ msgid "Mem Usage"
 msgstr "მეხს. გამოყენება"
 
 #: programs/tasklist/tasklist.rc:35
+msgctxt "unit: kibibytes"
 msgid "K"
-msgstr "K"
+msgstr "კ"
 
 #: programs/tasklist/tasklist.rc:36
 msgid "ERROR: Invalid syntax\n"

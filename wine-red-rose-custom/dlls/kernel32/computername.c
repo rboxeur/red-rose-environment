@@ -91,23 +91,43 @@ BOOL WINAPI GetComputerNameA(LPSTR name, LPDWORD size)
 BOOL WINAPI DnsHostnameToComputerNameA(LPCSTR hostname,
     LPSTR computername, LPDWORD size)
 {
-    WCHAR *hostW, nameW[MAX_COMPUTERNAME_LENGTH + 1];
+    WCHAR nameW[MAX_COMPUTERNAME_LENGTH * 3 + 1];
     DWORD len;
     BOOL ret;
 
-    if (!hostname || !size) return FALSE;
-    len = MultiByteToWideChar( CP_ACP, 0, hostname, -1, NULL, 0 );
-    if (!(hostW = HeapAlloc( GetProcessHeap(), 0, len * sizeof(WCHAR) ))) return FALSE;
-    MultiByteToWideChar( CP_ACP, 0, hostname, -1, hostW, len );
+    /* UTF-8 is the longest "A" encoding, requiring up to 3 bytes per WCHAR */
+    len = strnlen( hostname, MAX_COMPUTERNAME_LENGTH * 3 );
+    len = MultiByteToWideChar( CP_ACP, 0, hostname, len, nameW, ARRAY_SIZE(nameW) );
+    nameW[len] = 0;
     len = ARRAY_SIZE(nameW);
-    if ((ret = DnsHostnameToComputerNameW( hostW, nameW, &len )))
+    if ((ret = DnsHostnameToComputerNameW( nameW, nameW, &len )))
     {
-        if (!computername || !WideCharToMultiByte( CP_ACP, 0, nameW, -1, computername, *size, NULL, NULL ))
+        if (!*size || !WideCharToMultiByte( CP_ACP, 0, nameW, -1, computername, *size, NULL, NULL ))
+        {
             *size = WideCharToMultiByte( CP_ACP, 0, nameW, -1, NULL, 0, NULL, NULL );
+            SetLastError( ERROR_MORE_DATA );
+            ret = FALSE;
+        }
         else
             *size = strlen(computername);
     }
-    HeapFree( GetProcessHeap(), 0, hostW );
+    return ret;
+}
+
+static BOOL oem_normalize(WCHAR *str, DWORD str_len)
+{
+    /* UTF-8 is the longest OEM encoding, requiring up to 3 bytes per WCHAR */
+    char oem[MAX_COMPUTERNAME_LENGTH * 3];
+    BOOL used_default_char;
+    DWORD oem_len;
+
+    oem_len = WideCharToMultiByte( CP_OEMCP, 0, str, str_len, oem, sizeof(oem), NULL, &used_default_char );
+    if (used_default_char)
+    {
+        SetLastError( ERROR_INVALID_COMPUTERNAME );
+        return FALSE;
+    }
+    MultiByteToWideChar( CP_OEMCP, 0, oem, oem_len, str, str_len );
     return TRUE;
 }
 
@@ -117,5 +137,46 @@ BOOL WINAPI DnsHostnameToComputerNameA(LPCSTR hostname,
 BOOL WINAPI DnsHostnameToComputerNameW(LPCWSTR hostname,
     LPWSTR computername, LPDWORD size)
 {
-    return DnsHostnameToComputerNameExW( hostname, computername, size );
+    WCHAR buf[MAX_COMPUTERNAME_LENGTH + 1], *dot;
+    DWORD len;
+
+    if (!hostname[0] || hostname[0] == '.')
+    {
+        SetLastError( ERROR_INVALID_COMPUTERNAME );
+        return FALSE;
+    }
+
+    len = wcsnlen( hostname, MAX_COMPUTERNAME_LENGTH );
+    memcpy( buf, hostname, len * sizeof(WCHAR) );
+    buf[len] = 0;
+
+    if ((dot = wcschr( buf, '.' )))
+    {
+        *dot = 0;
+        len = dot - buf;
+    }
+
+    if (!oem_normalize( buf, len ))
+        return FALSE;
+
+    len = *size;
+    if (!DnsHostnameToComputerNameExW( buf, buf, &len ))
+    {
+        *size = len;
+        return FALSE;
+    }
+
+    if (*size < len + 1)
+    {
+        *size = len;
+        SetLastError( ERROR_MORE_DATA );
+        return FALSE;
+    }
+
+    if (!oem_normalize( buf, len ))
+        return FALSE;
+
+    wcscpy( computername, buf );
+    *size = len;
+    return TRUE;
 }

@@ -23,6 +23,7 @@
  */
 
 #include <stdarg.h>
+#include <stdbool.h>
 #include <stdlib.h>
 #include <windef.h>
 #include <winbase.h>
@@ -47,8 +48,8 @@ LONG winetest_muted_todo_successes = 0;
 const char *winetest_platform;
 int winetest_platform_is_wine;
 int winetest_debug;
-int winetest_report_success;
-int winetest_color = 0;
+bool winetest_report_success;
+bool winetest_color = false;
 int winetest_time = 0;
 int winetest_start_time, winetest_last_time;
 

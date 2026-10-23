@@ -22,6 +22,7 @@
 #define __WINE_WINE_TEST_H
 
 #include <stdarg.h>
+#include <stdbool.h>
 #include <stdlib.h>
 #include <io.h>
 #include <windef.h>
@@ -43,23 +44,23 @@ extern int winetest_time;
 extern int winetest_start_time, winetest_last_time;
 
 /* running in interactive mode? */
-extern int winetest_interactive;
+extern bool winetest_interactive;
 
-/* report failed flaky tests as failures (BOOL) */
-extern int winetest_report_flaky;
+/* report failed flaky tests as failures */
+extern bool winetest_report_flaky;
 
-/* report successful tests (BOOL) */
-extern int winetest_report_success;
+/* report successful tests */
+extern bool winetest_report_success;
 
 /* silence todos and skips above this threshold */
 extern int winetest_mute_threshold;
 
 /* current platform */
 extern const char *winetest_platform;
-extern int winetest_platform_is_wine;
+extern bool winetest_platform_is_wine;
 
 /* use ANSI escape codes for output coloring */
-extern int winetest_color;
+extern bool winetest_color;
 
 extern LONG winetest_successes;       /* number of successful tests */
 extern LONG winetest_failures;        /* number of failures */
@@ -77,14 +78,14 @@ struct winetest_thread_data
     const char* current_file;        /* file of current check */
     int current_line;                /* line of current check */
     unsigned int flaky_level;        /* current flaky nesting level */
-    int flaky_do_loop;
+    bool flaky_do_loop;
     unsigned int todo_level;         /* current todo nesting level */
-    int todo_do_loop;
+    bool todo_do_loop;
     char *str_pos;                   /* position in debug buffer */
     char strings[2000];              /* buffer for debug strings */
     char context[8][128];            /* data to print before messages */
     unsigned int context_count;      /* number of context prefixes */
-    int condition;                   /* current condition */
+    bool condition;                  /* current condition */
 };
 
 extern struct winetest_thread_data *winetest_get_thread_data(void);
@@ -134,7 +135,7 @@ extern void winetest_wait_child_process( HANDLE process );
 #define flaky_if(is_flaky) for (winetest_start_flaky(is_flaky); \
                                 winetest_loop_flaky(); \
                                 winetest_end_flaky())
-#define flaky                   flaky_if(TRUE)
+#define flaky                   flaky_if(true)
 #define flaky_wine              flaky_if(winetest_platform_is_wine)
 #define flaky_wine_if(is_flaky) flaky_if((is_flaky) && winetest_platform_is_wine)
 
@@ -231,14 +232,14 @@ static inline void winetest_subtest( const char *name )
     winetest_print_unlock();
 }
 
-static inline void winetest_ignore_exceptions( BOOL ignore )
+static inline void winetest_ignore_exceptions( bool ignore )
 {
     winetest_print_lock();
     winetest_print_location( "IgnoreExceptions=%d\n", ignore ? 1 : 0 );
     winetest_print_unlock();
 }
 
-static inline int broken( int condition )
+static inline bool broken( bool condition )
 {
     return !winetest_platform_is_wine && condition;
 }
@@ -276,9 +277,9 @@ static LONG winetest_add_line( void )
  *   - msg - failure message format;
  *   - args - arguments for the failure message
  * Return:
- *   0 if condition does not have the expected value, 1 otherwise
+ *   false if condition does not have the expected value, true otherwise
  */
-static int winetest_vok( int condition, const char *msg, va_list args )
+static bool winetest_vok( bool condition, const char *msg, va_list args )
 {
     struct winetest_thread_data *data = winetest_get_thread_data();
 
@@ -303,7 +304,7 @@ static int winetest_vok( int condition, const char *msg, va_list args )
             }
             if (winetest_color) winetest_printf( winetest_color_reset );
             winetest_print_unlock();
-            return 0;
+            return false;
         }
         else
         {
@@ -322,7 +323,7 @@ static int winetest_vok( int condition, const char *msg, va_list args )
                 InterlockedIncrement( &winetest_todo_successes );
             }
             else InterlockedIncrement( &winetest_muted_todo_successes );
-            return 1;
+            return true;
         }
     }
     else
@@ -346,7 +347,7 @@ static int winetest_vok( int condition, const char *msg, va_list args )
             }
             if (winetest_color) winetest_printf( winetest_color_reset );
             winetest_print_unlock();
-            return 0;
+            return false;
         }
         else
         {
@@ -360,7 +361,7 @@ static int winetest_vok( int condition, const char *msg, va_list args )
                 winetest_print_unlock();
             }
             InterlockedIncrement( &winetest_successes );
-            return 1;
+            return true;
         }
     }
 }
@@ -375,7 +376,7 @@ static inline void winetest_ok_( const char *msg, ... )
     va_end(valist);
 }
 
-static inline int winetest_should_log( int condition )
+static inline bool winetest_should_log( bool condition )
 {
     struct winetest_thread_data *data = winetest_get_thread_data();
     data->condition = condition;
@@ -445,7 +446,7 @@ static inline void winetest_win_skip( const char *msg, ... )
     if (!winetest_platform_is_wine)
         winetest_vskip(msg, valist);
     else
-        winetest_vok(0, msg, valist);
+        winetest_vok(false, msg, valist);
     va_end(valist);
 }
 
@@ -461,18 +462,18 @@ static inline void winetest_win_skip( const char *msg, ... )
  * - The failures should be rare to start with. If a test fails 25% of the time
  *   it is probably wrong.
  */
-static inline void winetest_start_flaky( int is_flaky )
+static inline void winetest_start_flaky( bool is_flaky )
 {
     struct winetest_thread_data *data = winetest_get_thread_data();
-    data->flaky_level = (data->flaky_level << 1) | (is_flaky != 0);
-    data->flaky_do_loop = 1;
+    data->flaky_level = (data->flaky_level << 1) | is_flaky;
+    data->flaky_do_loop = true;
 }
 
-static inline int winetest_loop_flaky(void)
+static inline bool winetest_loop_flaky(void)
 {
     struct winetest_thread_data *data = winetest_get_thread_data();
-    int do_flaky = data->flaky_do_loop;
-    data->flaky_do_loop = 0;
+    bool do_flaky = data->flaky_do_loop;
+    data->flaky_do_loop = false;
     return do_flaky;
 }
 
@@ -489,18 +490,18 @@ static inline void winetest_end_flaky(void)
  * - is_todo should never be true on Windows. To ensure this, always use
  *   todo_wine_if().
  */
-static inline void winetest_start_todo( int is_todo )
+static inline void winetest_start_todo( bool is_todo )
 {
     struct winetest_thread_data *data = winetest_get_thread_data();
-    data->todo_level = (data->todo_level << 1) | (is_todo != 0);
-    data->todo_do_loop=1;
+    data->todo_level = (data->todo_level << 1) | is_todo;
+    data->todo_do_loop = true;
 }
 
-static inline int winetest_loop_todo(void)
+static inline bool winetest_loop_todo(void)
 {
     struct winetest_thread_data *data = winetest_get_thread_data();
-    int do_loop=data->todo_do_loop;
-    data->todo_do_loop=0;
+    bool do_loop = data->todo_do_loop;
+    data->todo_do_loop = false;
     return do_loop;
 }
 
@@ -598,23 +599,23 @@ int winetest_time = 0;
 int winetest_start_time, winetest_last_time;
 
 /* interactive mode? */
-int winetest_interactive = 0;
+bool winetest_interactive = false;
 
 /* current platform */
 const char *winetest_platform = "windows";
-int winetest_platform_is_wine = 0;
+bool winetest_platform_is_wine = false;
 
-/* report failed flaky tests as failures (BOOL) */
-int winetest_report_flaky = 0;
+/* report failed flaky tests as failures */
+bool winetest_report_flaky = false;
 
-/* report successful tests (BOOL) */
-int winetest_report_success = 0;
+/* report successful tests */
+bool winetest_report_success = false;
 
 /* silence todos and skips above this threshold */
 int winetest_mute_threshold = 42;
 
 /* use ANSI escape codes for output coloring */
-int winetest_color = 0;
+bool winetest_color = false;
 
 static HANDLE winetest_mutex;
 
@@ -869,7 +870,7 @@ int main( int argc, char **argv )
             if (GetConsoleMode( hOutput, &mode ) &&
                 !SetConsoleMode( hOutput, mode | ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING ) &&
                 automode)
-                winetest_color = 0;
+                winetest_color = false;
         }
     }
     if (GetEnvironmentVariableA( "WINETEST_DEBUG", p, sizeof(p) )) winetest_debug = atoi(p);

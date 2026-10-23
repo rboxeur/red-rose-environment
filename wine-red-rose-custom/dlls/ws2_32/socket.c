@@ -4174,6 +4174,35 @@ SOCKET WINAPI WSASocketW(int af, int type, int protocol,
     return ret;
 }
 
+static int join_multicast_group( SOCKET s, const struct sockaddr *addr )
+{
+    if (addr->sa_family == AF_INET)
+    {
+        const struct sockaddr_in *group = (const struct sockaddr_in *)addr;
+        struct sockaddr_in local;
+        int local_len = sizeof(local);
+        struct ip_mreq mreq;
+
+        mreq.imr_multiaddr = group->sin_addr;
+        mreq.imr_interface.S_un.S_addr = INADDR_ANY;
+        /* Prefer the interface the socket is already bound to */
+        if (!getsockname( s, (struct sockaddr *)&local, &local_len ) && local.sin_family == AF_INET)
+            mreq.imr_interface = local.sin_addr;
+
+        return setsockopt( s, IPPROTO_IP, IP_ADD_MEMBERSHIP, (char *)&mreq, sizeof(mreq) );
+    }
+    else
+    {
+        const struct sockaddr_in6 *group = (const struct sockaddr_in6 *)addr;
+        struct ipv6_mreq mreq;
+
+        mreq.ipv6mr_multiaddr = group->sin6_addr;
+        mreq.ipv6mr_interface = group->sin6_scope_id;
+
+        return setsockopt( s, IPPROTO_IPV6, IPV6_ADD_MEMBERSHIP, (char *)&mreq, sizeof(mreq) );
+    }
+}
+
 /***********************************************************************
  *      WSAJoinLeaf          (WS2_32.58)
  *
@@ -4181,8 +4210,55 @@ SOCKET WINAPI WSASocketW(int af, int type, int protocol,
 SOCKET WINAPI WSAJoinLeaf( SOCKET s, const struct sockaddr *addr, int addrlen, WSABUF *caller_data,
                            WSABUF *callee_data, QOS *socket_qos, QOS *group_qos, DWORD flags)
 {
-    FIXME("stub.\n");
-    return INVALID_SOCKET;
+    TRACE( "socket %#Ix, addr %s, addrlen %d, flags %#lx\n",
+           s, debugstr_sockaddr(addr), addrlen, flags );
+
+    /* FIXME: WSASocketW() ignores the multipoint flags, so a socket created
+     * without them cannot be told apart here; such a call should fail with
+     * WSAEINVAL. For the same reason rooted sessions, which would return a
+     * separate socket for each leaf, are not supported. */
+
+    if (caller_data || callee_data || socket_qos || group_qos)
+        FIXME( "ignoring caller/callee data and QoS parameters\n" );
+
+    if (!addr || addrlen < (int)sizeof(struct sockaddr))
+    {
+        SetLastError( WSAEFAULT );
+        return INVALID_SOCKET;
+    }
+
+    switch (addr->sa_family)
+    {
+    case AF_INET:
+        if (addrlen < (int)sizeof(struct sockaddr_in))
+        {
+            SetLastError( WSAEFAULT );
+            return INVALID_SOCKET;
+        }
+        break;
+
+    case AF_INET6:
+        if (addrlen < (int)sizeof(struct sockaddr_in6))
+        {
+            SetLastError( WSAEFAULT );
+            return INVALID_SOCKET;
+        }
+        break;
+
+    default:
+        SetLastError( WSAEAFNOSUPPORT );
+        return INVALID_SOCKET;
+    }
+
+    /* Sender-only leaf doesn't join the group, socket already has a route out */
+    if (flags != JL_SENDER_ONLY && join_multicast_group( s, addr ) == SOCKET_ERROR)
+    {
+        WARN( "failed to join multicast group, error %u\n", WSAGetLastError() );
+        return INVALID_SOCKET;
+    }
+
+    /* For non-rooted providers the leaf is the socket itself. */
+    return s;
 }
 
 /***********************************************************************

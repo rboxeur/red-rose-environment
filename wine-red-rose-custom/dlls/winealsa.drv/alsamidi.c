@@ -352,8 +352,9 @@ static void port_add(snd_seq_client_info_t* cinfo, snd_seq_port_info_t* pinfo, u
             sprintf(name, "%s - %s", snd_seq_client_info_get_name(cinfo), snd_seq_port_info_get_name(pinfo));
             len = strlen(name);
         } else {
+            len = strlen(snd_seq_client_info_get_name(cinfo));
             len = min(len, sizeof(name) - 1);
-            memcpy(name, snd_seq_port_info_get_name(pinfo), len);
+            memcpy(name, snd_seq_client_info_get_name(cinfo), len);
             name[len] = '\0';
         }
         ntdll_umbstowcs( name, len + 1, dest->caps.szPname, ARRAY_SIZE(dest->caps.szPname));
@@ -424,8 +425,9 @@ static void port_add(snd_seq_client_info_t* cinfo, snd_seq_port_info_t* pinfo, u
             sprintf(name, "%s - %s", snd_seq_client_info_get_name(cinfo), snd_seq_port_info_get_name(pinfo));
             len = strlen(name);
         } else {
+            len = strlen(snd_seq_client_info_get_name(cinfo));
             len = min(len, sizeof(name) - 1);
-            memcpy(name, snd_seq_port_info_get_name(pinfo), len);
+            memcpy(name, snd_seq_client_info_get_name(cinfo), len);
             name[len] = '\0';
         }
         ntdll_umbstowcs( name, len + 1, src->caps.szPname, ARRAY_SIZE(src->caps.szPname));
@@ -1429,6 +1431,13 @@ NTSTATUS alsa_midi_out_message(void *args)
 	/* FIXME: Pretend this is supported */
         *params->err = MMSYSERR_NOERROR;
         break;
+    case DRV_QUERYDEVICEINTERFACESIZE:
+        *(ULONG *)params->param_1 = 0; /* device that has no device interface */
+        *params->err = MMSYSERR_NOERROR;
+        break;
+    case DRV_QUERYDEVICEINTERFACE:
+        *params->err = MMSYSERR_NOERROR;
+        break;
     case MODM_OPEN:
         *params->err = midi_out_open(params->dev_id, (MIDIOPENDESC *)params->param_1, params->param_2, params->notify);
         break;
@@ -1485,6 +1494,13 @@ NTSTATUS alsa_midi_in_message(void *args)
     case DRVM_ENABLE:
     case DRVM_DISABLE:
         /* FIXME: Pretend this is supported */
+        *params->err = MMSYSERR_NOERROR;
+        break;
+    case DRV_QUERYDEVICEINTERFACESIZE:
+        *(ULONG *)params->param_1 = 0; /* device that has no device interface */
+        *params->err = MMSYSERR_NOERROR;
+        break;
+    case DRV_QUERYDEVICEINTERFACE:
         *params->err = MMSYSERR_NOERROR;
         break;
     case MIDM_OPEN:

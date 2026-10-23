@@ -1261,6 +1261,11 @@ INT WINAPI NtGdiGetDIBitsInternal( HDC hdc, HBITMAP hbitmap, UINT startscan, UIN
 
     if (dst_info->bmiHeader.biWidth <= 0) goto done;
     if (dst_info->bmiHeader.biHeight == 0) goto done;
+    if (!is_bitmapobj_dib( bmp ) && bmp->dib.dsBm.bmBitsPixel != 1 &&
+        bmp->dib.dsBm.bmBitsPixel != NtGdiGetDeviceCaps( hdc, BITSPIXEL ) &&
+        /* Display compatible DCs should accept 32-bit DDBs because other color depths are emulated */
+        !(NtGdiGetDeviceCaps( hdc, TECHNOLOGY ) == DT_RASDISPLAY && bmp->dib.dsBm.bmBitsPixel == 32))
+        goto done;
 
     switch (dst_info->bmiHeader.biCompression)
     {
@@ -1348,9 +1353,6 @@ INT WINAPI NtGdiGetDIBitsInternal( HDC hdc, HBITMAP hbitmap, UINT startscan, UIN
     err = get_image_from_bitmap( bmp, src_info, bits ? &src_bits : NULL, bits ? &src : NULL );
 
     if (err) goto done;
-
-    if (!is_bitmapobj_dib( bmp ) && (src_info->bmiHeader.biBitCount != 1 && src_info->bmiHeader.biBitCount != 32))
-        goto done;
 
     /* fill out the src colour table, if it needs one */
     if (src_info->bmiHeader.biBitCount <= 8 && src_info->bmiHeader.biClrUsed == 0)

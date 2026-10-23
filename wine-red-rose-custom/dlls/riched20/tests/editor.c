@@ -51,6 +51,38 @@ static CHAR string1[MAX_PATH], string2[MAX_PATH], string3[MAX_PATH];
        format, string1, string2, string3);
 
 static HMODULE hmoduleRichEdit;
+
+static void test_REExtendedRegisterClass(void)
+{
+    LRESULT (WINAPI *re_extended_register_class)(void);
+    HWND hwnd;
+    RECT rect;
+    LRESULT ret;
+
+    re_extended_register_class = (void *)GetProcAddress(hmoduleRichEdit, MAKEINTRESOURCEA(8));
+    if (!re_extended_register_class)
+    {
+        win_skip("REExtendedRegisterClass is not available\n");
+        return;
+    }
+
+    ret = re_extended_register_class();
+    ok(ret, "REExtendedRegisterClass failed.\n");
+
+    hwnd = CreateWindowW(L"REComboBox20W", NULL, WS_POPUP | CBS_DROPDOWNLIST, 0, 0, 200, 100, NULL, NULL, hmoduleRichEdit, NULL);
+    ok(!!hwnd, "failed to create REComboBox20W, error %lu.\n", GetLastError());
+    if (!hwnd) return;
+
+    ret = SendMessageW(hwnd, CB_ADDSTRING, 0, (LPARAM)L"item");
+    ok(!ret, "got %Id.\n", ret);
+    ret = SendMessageW(hwnd, CB_SETCURSEL, 0, 0);
+    ok(!ret, "got %Id.\n", ret);
+    ok(GetWindowTextLengthW(hwnd) == 4, "got text length %d.\n", GetWindowTextLengthW(hwnd));
+
+    GetWindowRect(hwnd, &rect);
+    ok(rect.bottom - rect.top < 100, "got height %ld.\n", rect.bottom - rect.top);
+    DestroyWindow(hwnd);
+}
 static BOOL is_lang_japanese;
 
 #if defined(__i386__) && !defined(__MINGW32__) && (!defined(_MSC_VER) || !defined(__clang__))
@@ -9336,6 +9368,64 @@ static void test_window_classes(void)
     }
 }
 
+static void test_ime_query_char_position(void)
+{
+    static const WCHAR comp[] = {'x','y'};
+    HWND hwnd = new_richedit(NULL);
+    IMECHARPOSITION pos;
+    RECT format;
+    LRESULT res;
+    POINT pt;
+    HIMC himc;
+    int i, line_height;
+    MSG msg;
+
+    SendMessageA(hwnd, WM_SETTEXT, 0, (LPARAM)"abc\ndef");
+    SendMessageA(hwnd, EM_SETSEL, 1, 1);
+    SetFocus(hwnd);
+    while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) DispatchMessageA(&msg);
+
+    /* start a composition to have the IME ask for the position of its characters */
+    himc = ImmGetContext(hwnd);
+    if (!himc || !ImmSetCompositionStringW(himc, SCS_SETSTR, comp, sizeof(comp), NULL, 0))
+    {
+        win_skip("Composition isn't supported\n");
+        if (himc) ImmReleaseContext(hwnd, himc);
+        DestroyWindow(hwnd);
+        return;
+    }
+    while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) DispatchMessageA(&msg);
+
+    res = SendMessageA(hwnd, EM_POSFROMCHAR, SendMessageA(hwnd, EM_LINEINDEX, 1, 0), 0);
+    line_height = (short)HIWORD(res) - (short)HIWORD(SendMessageA(hwnd, EM_POSFROMCHAR, 0, 0));
+    SendMessageA(hwnd, EM_GETRECT, 0, (LPARAM)&format);
+    MapWindowPoints(hwnd, NULL, (POINT *)&format, 2);
+
+    /* dwCharPos is relative to the start of the composition string */
+    for (i = 0; i < 2; i++)
+    {
+        memset(&pos, 0xcc, sizeof(pos));
+        pos.dwSize = sizeof(pos);
+        pos.dwCharPos = i;
+        res = SendMessageA(hwnd, WM_IME_REQUEST, IMR_QUERYCHARPOSITION, (LPARAM)&pos);
+        ok(res, "%d: got %Id\n", i, res);
+
+        res = SendMessageA(hwnd, EM_POSFROMCHAR, 1 + i, 0);
+        pt.x = (short)LOWORD(res);
+        pt.y = (short)HIWORD(res);
+        ClientToScreen(hwnd, &pt);
+        ok(pos.pt.x == pt.x && pos.pt.y == pt.y, "%d: got pt %s, expected %s\n",
+           i, wine_dbgstr_point(&pos.pt), wine_dbgstr_point(&pt));
+        ok(pos.cLineHeight == line_height, "%d: got line height %u, expected %d\n", i, pos.cLineHeight, line_height);
+        ok(EqualRect(&pos.rcDocument, &format), "%d: got document rect %s, expected %s\n",
+           i, wine_dbgstr_rect(&pos.rcDocument), wine_dbgstr_rect(&format));
+    }
+
+    ImmNotifyIME(himc, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
+    ImmReleaseContext(hwnd, himc);
+    DestroyWindow(hwnd);
+}
+
 START_TEST( editor )
 {
   BOOL ret;
@@ -9345,12 +9435,14 @@ START_TEST( editor )
   ok(hmoduleRichEdit != NULL, "error: %d\n", (int) GetLastError());
   is_lang_japanese = (PRIMARYLANGID(GetSystemDefaultLangID()) == LANG_JAPANESE);
 
+  test_REExtendedRegisterClass();
   test_window_classes();
   test_WM_CHAR();
   test_EM_FINDTEXT(FALSE);
   test_EM_FINDTEXT(TRUE);
   test_EM_GETLINE();
   test_EM_POSFROMCHAR();
+  test_ime_query_char_position();
   test_EM_SCROLLCARET();
   test_EM_SCROLL();
   test_scrollbar_visibility();

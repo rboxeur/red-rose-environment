@@ -1071,7 +1071,7 @@
 @ stub -arch=arm ??_Ftime_base@std@@QAAXXZ
 @ stub -arch=i386 ??_Ftime_base@std@@QAEXXZ
 @ stub -arch=win64 ??_Ftime_base@std@@QEAAXXZ
-@ stub ?GetNextAsyncId@platform@details@Concurrency@@YAIXZ
+@ cdecl ?GetNextAsyncId@platform@details@Concurrency@@YAIXZ() GetNextAsyncId
 @ stub -arch=win32 ?NFS_Allocate@details@Concurrency@@YAPAXIIPAX@Z
 @ stub -arch=win64 ?NFS_Allocate@details@Concurrency@@YAPEAX_K0PEAX@Z
 @ stub -arch=win32 ?NFS_Free@details@Concurrency@@YAXPAX@Z
@@ -3769,7 +3769,7 @@
 @ cdecl _Mtx_init(ptr long)
 @ cdecl _Mtx_lock(ptr)
 @ cdecl _Mtx_reset_owner(ptr)
-@ stub _Mtx_timedlock
+@ cdecl _Mtx_timedlock(ptr ptr)
 @ cdecl _Mtx_trylock(ptr)
 @ cdecl _Mtx_unlock(ptr)
 @ stub _Mtxdst

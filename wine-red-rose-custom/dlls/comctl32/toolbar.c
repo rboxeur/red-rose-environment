@@ -1402,10 +1402,10 @@ TOOLBAR_WrapToolbar(TOOLBAR_INFO *infoPtr)
 	    /* 	If the current button is a separator and not hidden,  */
 	    /*	go to the next until it reaches a non separator.      */
 	    /*	Wrap the last separator if it is before a button.     */
-	    while( ( ((btnPtr[i].fsStyle & BTNS_SEP) &&
+	    while( i < infoPtr->nNumButtons &&
+	           ( ((btnPtr[i].fsStyle & BTNS_SEP) &&
 		      !(btnPtr[i].fsStyle & BTNS_DROPDOWN)) ||
-		     (btnPtr[i].fsState & TBSTATE_HIDDEN) ) &&
-			i < infoPtr->nNumButtons )
+		     (btnPtr[i].fsState & TBSTATE_HIDDEN) ) )
 	    {
 		i++;
 		bFound = TRUE;
@@ -1667,7 +1667,11 @@ TOOLBAR_CalcToolbar (TOOLBAR_INFO *infoPtr)
         validImageList = TRUE;
     sizeButton = TOOLBAR_MeasureButton(infoPtr, sizeString, TRUE, validImageList);
     infoPtr->nButtonWidth = sizeButton.cx;
-    infoPtr->nButtonHeight = sizeButton.cy;
+    if (validImageList ||
+        !(infoPtr->dwStyle & TBSTYLE_LIST) ||
+        infoPtr->nBitmapWidth > 1 ||
+        infoPtr->nBitmapHeight > 1)
+        infoPtr->nButtonHeight = sizeButton.cy;
     infoPtr->iTopMargin = default_top_margin(infoPtr);
 
     if ( infoPtr->cxMin >= 0 && infoPtr->nButtonWidth < infoPtr->cxMin )

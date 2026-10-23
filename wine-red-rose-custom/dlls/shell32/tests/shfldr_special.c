@@ -357,6 +357,129 @@ static void test_desktop_displaynameof(void)
     IShellFolder_Release(desktop);
 }
 
+/* Test that the desktop folder includes items from both the user's desktop and
+ * the All Users/Public desktop.
+ */
+static void test_desktop_allusers(void)
+{
+    WCHAR dir[MAX_PATH];
+    WCHAR tmpfile_allusers[MAX_PATH];
+    WCHAR *tmpfile_allusers_name;
+    WCHAR tmpfile_user[MAX_PATH];
+    WCHAR *tmpfile_user_name;
+    BOOL success;
+    HRESULT hr;
+    IShellFolder *sf;
+    IEnumIDList *eil;
+    PITEMID_CHILD item;
+    BOOL found_tmpfile_allusers = FALSE, found_tmpfile_user = FALSE;
+
+    CoInitialize(NULL);
+
+    /* Make temporary files in the two desktop directories */
+
+    success = SHGetSpecialFolderPathW(0, dir, CSIDL_COMMON_DESKTOPDIRECTORY, TRUE);
+    ok(success, "SHGetSpecialFolderPathW failed\n");
+    success = !!GetTempFileNameW(dir, L"wt1", 0, tmpfile_allusers);
+    if (!success)
+    {
+        DWORD error = GetLastError();
+        if (error == ERROR_ACCESS_DENIED)
+        {
+            win_skip("Can't create file in All Users/Public desktop folder (presumably due to lack of admin rights)\n");
+            return;
+        }
+        else
+        {
+            ok(success, "GetTempFileNameW failed\n");
+        }
+    }
+    tmpfile_allusers_name = wcsrchr(tmpfile_allusers, L'\\') + 1;
+
+    success = SHGetSpecialFolderPathW(0, dir, CSIDL_DESKTOPDIRECTORY, TRUE);
+    ok(success, "SHGetSpecialFolderPathW failed\n");
+    success = !!GetTempFileNameW(dir, L"wt2", 0, tmpfile_user);
+    ok(success, "GetTempFileNameW failed\n");
+    tmpfile_user_name = wcsrchr(tmpfile_user, L'\\') + 1;
+
+    /* Check the temporary filenames appear in the desktop shell folder */
+
+    hr = SHGetDesktopFolder(&sf);
+    ok(hr == S_OK, "SHGetDesktopFolder failed: %08lx\n", hr);
+
+    hr = IShellFolder_EnumObjects(sf, NULL, SHCONTF_FOLDERS|SHCONTF_NONFOLDERS, &eil);
+    ok(hr == S_OK, "IShellFolder::EnumObjects failed: %08lx\n", hr);
+
+    while (IEnumIDList_Next(eil, 1, &item, NULL) == S_OK)
+    {
+        STRRET name;
+        WCHAR name_buf[MAX_PATH];
+
+        if (!SUCCEEDED(IShellFolder_GetDisplayNameOf(sf, item, 0, &name)))
+            continue;
+
+        if (!SUCCEEDED(StrRetToBufW(&name, item, name_buf, MAX_PATH)))
+            continue;
+
+        if (!wcscmp(name_buf, tmpfile_allusers_name))
+        {
+            WORD pidl_size;
+            BYTE pidl_kind;
+
+            found_tmpfile_allusers = TRUE;
+
+            pidl_size = *(WORD*)item;
+            ok(pidl_size > 0, "All Users/Public file PIDL is empty?!\n");
+            /* This bit in the first byte of the PIDL appears to be how items
+             * from the two desktops are distinguished. Two files with the same
+             * name may have identical PIDLs aside from this bit.
+             */
+            pidl_kind = *((BYTE*)item + 2);
+            ok(pidl_kind & 8, "Unexpected All Users/Public file PIDL: %x\n", pidl_kind);
+
+            /* Check correct full path is returned (especially the directory) */
+            hr = IShellFolder_GetDisplayNameOf(sf, item, SHGDN_FORPARSING, &name);
+            ok(hr == S_OK, "IShellFolder::GetDisplayNameOf failed: %08lx\n", hr);
+
+            hr = StrRetToBufW(&name, item, name_buf, MAX_PATH);
+            ok(hr == S_OK, "StrRetToBufW failed: %08lx\n", hr);
+
+            ok(!wcscmp(name_buf, tmpfile_allusers), "Full path for All Users/Public file %s does not match expected %s\n", wine_dbgstr_w(name_buf), wine_dbgstr_w(tmpfile_allusers));
+        }
+
+        if (!wcscmp(name_buf, tmpfile_user_name))
+        {
+            WORD pidl_size;
+            BYTE pidl_kind;
+
+            found_tmpfile_user = TRUE;
+
+            pidl_size = *(WORD*)item;
+            ok(pidl_size > 0, "User file PIDL is empty?!\n");
+            /* Same remarks about PIDL kind. */
+            pidl_kind = *((BYTE*)item + 2);
+            ok(!(pidl_kind & 8), "Unexpected user file PIDL: %x\n", pidl_kind);
+
+            /* Check correct full path is returned (especially the directory) */
+
+            hr = IShellFolder_GetDisplayNameOf(sf, item, SHGDN_FORPARSING, &name);
+            ok(hr == S_OK, "IShellFolder::GetDisplayNameOf failed: %08lx\n", hr);
+
+            hr = StrRetToBufW(&name, item, name_buf, MAX_PATH);
+            ok(hr == S_OK, "StrRetToBufW failed: %08lx\n", hr);
+
+            ok(!wcscmp(name_buf, tmpfile_user), "Full path for user desktop file %s does not match expected %s\n", wine_dbgstr_w(name_buf), wine_dbgstr_w(tmpfile_allusers));
+        }
+    }
+
+    ok(found_tmpfile_allusers, "File from All Users/Public desktop directory not found in desktop shell folder!\n");
+    ok(found_tmpfile_user, "File from user's desktop directory not found in desktop shell folder!\n");
+
+    /* Cleanup */
+    DeleteFileW(tmpfile_allusers);
+    DeleteFileW(tmpfile_user);
+}
+
 START_TEST(shfldr_special)
 {
     test_parse_for_my_computer();
@@ -365,4 +488,5 @@ START_TEST(shfldr_special)
     test_printers_folder();
     test_desktop_folder();
     test_desktop_displaynameof();
+    test_desktop_allusers();
 }

@@ -65,6 +65,8 @@
 *	folder		0x31		folder		(usual)
 *	valueA		0x32		file		(ANSI file name) 
 *	valueW		0x34		file		(Unicode file name)
+*	folder		0x39		folder		(item in Public/All Users desktop (8))
+*	valueA		0x3a		file		(item in Public/All Users desktop (8))
 *	workgroup	0x41		network (3)
 *	computer	0x42		network (4)
 *	net provider	0x46		network
@@ -84,6 +86,9 @@
 * (6) two strings	"\\sirius\c" "Microsoft Network"
 * (7) contains string   "mk:@MSITStore:C:\path\file.chm::/path/filename.htm"
 *		GUID	871C5380-42A0-1069-A2EA-08002B30309D
+* (8) Observed on at least Windows 2000 and Windows 10: PIDLs returned when
+*     enumerating the desktop folder seem to have 8 added to the first byte when
+*     the item comes from the shared desktop directory rather than the user's.
 */
 
 #define PT_CPLAPPLET	0x00
@@ -98,6 +103,8 @@
 #define PT_VALUE	0x32
 #define PT_VALUEW	0x34
 #define PT_FOLDERW	0x35
+#define PT_FOLDER_ALLUSERS	0x39
+#define PT_VALUE_ALLUSERS	0x3a
 #define PT_WORKGRP	0x41
 #define PT_COMP		0x42
 #define PT_NETPROVIDER	0x46
@@ -210,6 +217,7 @@ BOOL	_ILIsValue		(LPCITEMIDLIST pidl);
 BOOL	_ILIsSpecialFolder	(LPCITEMIDLIST pidl);
 BOOL	_ILIsPidlSimple		(LPCITEMIDLIST pidl);
 BOOL	_ILIsCPanelStruct	(LPCITEMIDLIST pidl);
+BOOL	_ILIsAllUsers	(LPCITEMIDLIST pidl);
 static inline 
 BOOL    _ILIsEqualSimple        (LPCITEMIDLIST pidlA, LPCITEMIDLIST pidlB)
 {
@@ -234,7 +242,7 @@ LPITEMIDLIST	_ILCreateGuidFromStrW(LPCWSTR szGUID);
 
 /* Commonly used PIDLs representing file system objects. */
 LPITEMIDLIST	_ILCreateDesktop	(void);
-LPITEMIDLIST	_ILCreateFromFindDataW(const WIN32_FIND_DATAW *stffile);
+LPITEMIDLIST	_ILCreateFromFindDataW(const WIN32_FIND_DATAW *stffile, BOOL allusers);
 HRESULT		_ILCreateFromPathW	(LPCWSTR szPath, LPITEMIDLIST* ppidl);
 
 /* Other helpers */

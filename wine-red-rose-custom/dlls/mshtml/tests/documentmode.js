@@ -4572,3 +4572,10 @@ async_test("postMessage", function() {
     ok(onmessage_called == (v < 9 ? true : false), "onmessage not called");
     if(v < 9) next_test();
 });
+
+sync_test("properties enumeration", function() {
+    for (var prop in external)
+    {
+        ok(false, "got property");
+    }
+});

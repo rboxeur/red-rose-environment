@@ -255,7 +255,7 @@ LPITEMIDLIST SHELL32_CreatePidlFromBindCtx(IBindCtx *pbc, LPCWSTR path)
         if (SUCCEEDED(r))
         {
             lstrcpynW( &wfd.cFileName[0], path, MAX_PATH );
-            pidl = _ILCreateFromFindDataW( &wfd );
+            pidl = _ILCreateFromFindDataW( &wfd, FALSE );
         }
         IFileSystemBindData_Release( fsbd );
     }
@@ -368,7 +368,7 @@ IShellFolder_fnParseDisplayName (IShellFolder2 * iface,
             {
                 find_data.dwFileAttributes = FILE_ATTRIBUTE_DIRECTORY;
                 lstrcpyW( find_data.cFileName, szPath + len );
-                pidlTemp = _ILCreateFromFindDataW( &find_data );
+                pidlTemp = _ILCreateFromFindDataW( &find_data, FALSE );
             }
             if (pidlTemp) /* try to analyse the next element */
                 hr = SHELL32_ParseNextElement( iface, hwndOwner, pbc, &pidlTemp,
@@ -381,7 +381,7 @@ IShellFolder_fnParseDisplayName (IShellFolder2 * iface,
                 if (FAILED( IFileSystemBindData_GetFindData( fsbd, &find_data )))
                     find_data.dwFileAttributes = FILE_ATTRIBUTE_NORMAL;
                 lstrcpyW( find_data.cFileName, szPath + len );
-                pidlTemp = _ILCreateFromFindDataW( &find_data );
+                pidlTemp = _ILCreateFromFindDataW( &find_data, FALSE );
             }
             else hr = _ILCreateFromPathW(szPath, &pidlTemp);
 
@@ -420,7 +420,7 @@ IShellFolder_fnEnumObjects (IShellFolder2 * iface, HWND hwndOwner,
 
     if (!(list = IEnumIDList_Constructor()))
         return E_OUTOFMEMORY;
-    CreateFolderEnumList(list, This->sPathTarget, dwFlags);
+    CreateFolderEnumList(list, This->sPathTarget, dwFlags, FALSE);
     *ppEnumIDList = &list->IEnumIDList_iface;
 
     TRACE ("-- (%p)->(new ID List: %p)\n", This, *ppEnumIDList);
@@ -1250,7 +1250,7 @@ static WCHAR *build_paths_list(LPCWSTR wszBasePath, int cidl, const LPCITEMIDLIS
     int i;
     
     iPathLen = lstrlenW(wszBasePath);
-    wszPathsList = malloc(MAX_PATH * sizeof(WCHAR) * cidl + 1);
+    wszPathsList = malloc((MAX_PATH * cidl + 1) * sizeof(WCHAR));
     wszListPos = wszPathsList;
     
     for (i = 0; i < cidl; i++) {

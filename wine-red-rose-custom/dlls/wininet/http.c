@@ -4953,9 +4953,13 @@ static void http_process_keep_alive(http_request_t *req)
 
 static DWORD open_http_connection(http_request_t *request, BOOL *reusing)
 {
+    struct list *conn_pool = &request->server->conn_pool;
     server_t *server;
     netconn_t *netconn = NULL;
     DWORD res;
+
+    if (request->proxy && !(request->hdr.dwFlags & INTERNET_FLAG_SECURE))
+        conn_pool = &request->proxy->conn_pool;
 
     if (request->netconn)
     {
@@ -4979,8 +4983,8 @@ static DWORD open_http_connection(http_request_t *request, BOOL *reusing)
 
     EnterCriticalSection(&connection_pool_cs);
 
-    while(!list_empty(&request->server->conn_pool)) {
-        netconn = LIST_ENTRY(list_head(&request->server->conn_pool), netconn_t, pool_entry);
+    while(!list_empty(conn_pool)) {
+        netconn = LIST_ENTRY(list_head(conn_pool), netconn_t, pool_entry);
         list_remove(&netconn->pool_entry);
 
         if(is_valid_netconn(netconn) && NETCON_is_alive(netconn))

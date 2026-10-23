@@ -651,7 +651,7 @@ static void POP3Transport_CallbackProcessUSERResp(IInternetTransport *iface, cha
     IPOP3Callback_OnResponse((IPOP3Callback *)This->InetTransport.pCallback, &response);
 
     len = sizeof(pass) + strlen(This->InetTransport.ServerInfo.szPassword) + 2; /* "\r\n" */
-    command = HeapAlloc(GetProcessHeap(), 0, len);
+    if (!(command = HeapAlloc(GetProcessHeap(), 0, len))) return;
 
     strcpy(command, pass);
     strcat(command, This->InetTransport.ServerInfo.szPassword);
@@ -681,7 +681,7 @@ static void POP3Transport_CallbackSendUSERCmd(IInternetTransport *iface, char *p
     TRACE("\n");
 
     len = sizeof(user) + strlen(This->InetTransport.ServerInfo.szUserName) + 2; /* "\r\n" */
-    command = HeapAlloc(GetProcessHeap(), 0, len);
+    if (!(command = HeapAlloc(GetProcessHeap(), 0, len))) return;
 
     strcpy(command, user);
     strcat(command, This->InetTransport.ServerInfo.szUserName);

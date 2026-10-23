@@ -2681,6 +2681,31 @@ sub test_identifiers
 end sub
 call test_identifiers()
 
+sub test_redim_identifiers
+    Dim default, error, explicit, property, step
+
+    ReDim default(3)
+    ReDim Preserve default(4)
+    Call ok(UBound(default) = 4, "UBound(default) = " & UBound(default))
+
+    ReDim error(3)
+    ReDim Preserve error(4)
+    Call ok(UBound(error) = 4, "UBound(error) = " & UBound(error))
+
+    ReDim explicit(3)
+    ReDim Preserve explicit(4)
+    Call ok(UBound(explicit) = 4, "UBound(explicit) = " & UBound(explicit))
+
+    ReDim property(3)
+    ReDim Preserve property(4)
+    Call ok(UBound(property) = 4, "UBound(property) = " & UBound(property))
+
+    ReDim step(3)
+    ReDim Preserve step(4)
+    Call ok(UBound(step) = 4, "UBound(step) = " & UBound(step))
+end sub
+call test_redim_identifiers()
+
 Class class_test_identifiers_as_function_name
     Sub Property ( par )
     End Sub
@@ -2698,6 +2723,70 @@ Class class_test_identifiers_as_function_name
     Sub Step ( default )
     End Sub
 End Class
+
+Class class_test_identifiers_as_member_var
+    Public default
+    Private property
+
+    Public Sub SetProperty(val)
+        property = val
+    End Sub
+
+    Public Function GetProperty()
+        GetProperty = property
+    End Function
+End Class
+
+Class class_test_identifiers_as_member_var2
+    Private default, error
+    Public step, property
+    Public explicit(2), second, property2
+
+    Public Default Function DefFunc()
+        default = "dd"
+        DefFunc = default
+    End Function
+
+    Public Property Get Prop()
+        Prop = "pp"
+    End Property
+End Class
+
+Class class_test_identifiers_as_member_array
+    Public property(2)
+    Public default(2)
+End Class
+
+Class class_test_identifiers_as_private_member_array
+    Private default(2), property(2)
+End Class
+
+sub test_identifiers_as_member_var
+    Dim obj
+
+    Set obj = New class_test_identifiers_as_member_var
+    obj.default = "xx"
+    Call ok(obj.default = "xx", "obj.default = " & obj.default)
+    obj.SetProperty "yy"
+    Call ok(obj.GetProperty() = "yy", "obj.GetProperty() = " & obj.GetProperty())
+
+    Set obj = New class_test_identifiers_as_member_var2
+    obj.property = "zz"
+    obj.step = 3
+    Call ok(obj.property = "zz", "obj.property = " & obj.property)
+    Call ok(obj.step = 3, "obj.step = " & obj.step)
+    Call ok(obj = "dd", "default function returned " & obj)
+    Call ok(obj.Prop = "pp", "obj.Prop = " & obj.Prop)
+
+    Set obj = New class_test_identifiers_as_member_array
+    obj.property(1) = "pa"
+    Call ok(obj.property(1) = "pa", "obj.property(1) = " & obj.property(1))
+    obj.default(1) = "da"
+    Call ok(obj.default(1) = "da", "obj.default(1) = " & obj.default(1))
+
+    Set obj = New class_test_identifiers_as_private_member_array
+end sub
+call test_identifiers_as_member_var()
 
 Class class_test_identifiers_as_property_name
     Public Property Get Property()
@@ -3004,6 +3093,22 @@ with x
      ok .prop = 1, ".prop = "&.prop
 end with
 ok x.prop = 1, "x.prop = " & x.prop
+
+with x
+     if true then.prop = 2
+     ok .prop = 2, "then.prop = " & .prop
+     if false then .prop = 3 else.prop = 4
+     ok .prop = 4, "else.prop = " & .prop
+end with
+
+on error resume next
+err.clear
+if true then.prop = 5
+Call ok(err.number = 505, "then.prop outside with err.number = " & err.number)
+err.clear
+if true then y = .prop
+Call ok(err.number = 505, ".prop outside with err.number = " & err.number)
+on error goto 0
 
 with new TestPropSyntax
      .prop = 1

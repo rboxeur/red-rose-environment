@@ -2319,16 +2319,31 @@ NTSTATUS WINAPI NtQueryInformationThread( HANDLE handle, THREADINFOCLASS class,
     case ThreadEnableAlignmentFaultFixup:
         return STATUS_INVALID_INFO_CLASS;
 
+    case ThreadPerformanceCount:
+        if (ret_len) *(volatile ULONG *)ret_len |= 0;
+
+        if (length != sizeof(LARGE_INTEGER)) return STATUS_INFO_LENGTH_MISMATCH;
+        if (!data) return STATUS_ACCESS_VIOLATION;
+        SERVER_START_REQ( get_thread_info )
+        {
+            req->handle = wine_server_obj_handle( handle );
+            req->access = THREAD_QUERY_INFORMATION;
+            if ((status = wine_server_call( req ))) return status;
+            ((LARGE_INTEGER *)data)->QuadPart = 0;
+        }
+        SERVER_END_REQ;
+        if (ret_len) *ret_len = sizeof(LARGE_INTEGER);
+        return STATUS_SUCCESS;
+
     case ThreadPriority:
     case ThreadBasePriority:
     case ThreadImpersonationToken:
     case ThreadEventPair_Reusable:
     case ThreadZeroTlsCell:
-    case ThreadPerformanceCount:
     case ThreadSetTlsArrayAddress:
     default:
         FIXME( "info class %d not supported yet\n", class );
-        return STATUS_NOT_IMPLEMENTED;
+        return STATUS_INVALID_INFO_CLASS;
     }
 }
 

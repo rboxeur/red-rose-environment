@@ -1461,6 +1461,7 @@ static struct symt* dwarf2_parse_base_type(dwarf2_debug_info_t* di)
     struct attribute encoding;
     enum BasicType bt;
     BOOL c_language, cpp_language;
+    const char *safe_name;
 
     if (di->symt) return di->symt;
 
@@ -1474,6 +1475,8 @@ static struct symt* dwarf2_parse_base_type(dwarf2_debug_info_t* di)
     if (!dwarf2_find_attribute(di, DW_AT_byte_size, &size)) size.u.uvalue = 0;
     if (!dwarf2_find_attribute(di, DW_AT_encoding, &encoding)) encoding.u.uvalue = DW_ATE_void;
 
+    safe_name = name.u.string ? name.u.string : "";
+
     switch (encoding.u.uvalue)
     {
     case DW_ATE_void:           bt = btVoid; break;
@@ -1481,17 +1484,17 @@ static struct symt* dwarf2_parse_base_type(dwarf2_debug_info_t* di)
     case DW_ATE_boolean:        bt = btBool; break;
     case DW_ATE_complex_float:  bt = btComplex; break;
     case DW_ATE_float:          bt = btFloat; break;
-    case DW_ATE_signed:         bt = ((c_language || cpp_language) && is_long(name.u.string)) ? btLong : btInt; break;
+    case DW_ATE_signed:         bt = ((c_language || cpp_language) && is_long(safe_name)) ? btLong : btInt; break;
     case DW_ATE_unsigned:
-        if ((c_language || cpp_language) && is_long(name.u.string)) bt = btULong;
-        else if (cpp_language && !strcmp(name.u.string, "wchar_t")) bt = btWChar;
-        else if (cpp_language && !strcmp(name.u.string, "char8_t")) bt = btChar8;
-        else if (cpp_language && !strcmp(name.u.string, "char16_t")) bt = btChar16;
-        else if (cpp_language && !strcmp(name.u.string, "char32_t")) bt = btChar32;
+        if ((c_language || cpp_language) && is_long(safe_name)) bt = btULong;
+        else if (cpp_language && !strcmp(safe_name, "wchar_t")) bt = btWChar;
+        else if (cpp_language && !strcmp(safe_name, "char8_t")) bt = btChar8;
+        else if (cpp_language && !strcmp(safe_name, "char16_t")) bt = btChar16;
+        else if (cpp_language && !strcmp(safe_name, "char32_t")) bt = btChar32;
         else bt = btUInt;
         break;
     /* on Windows, in C, char == signed char, but not in C++ */
-    case DW_ATE_signed_char:    bt = (cpp_language && !strcmp(name.u.string, "signed char")) ? btInt : btChar; break;
+    case DW_ATE_signed_char:    bt = (cpp_language && !strcmp(safe_name, "signed char")) ? btInt : btChar; break;
     case DW_ATE_unsigned_char:  bt = btUInt; break;
     case DW_ATE_UTF:            bt = (size.u.uvalue == 1) ? btChar8 : (size.u.uvalue == 2 ? btChar16 : btChar32); break;
     default:                    bt = btNoType; break;

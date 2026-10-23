@@ -711,7 +711,7 @@ static HRESULT parse_track_list(struct segment *This, IStream *stream, const str
 
     while ((hr = stream_next_chunk(stream, &chunk)) == S_OK)
         if (chunk.id == FOURCC_RIFF && chunk.type == DMUS_FOURCC_TRACK_FORM)
-            hr = parse_track_form(This, stream, &chunk);
+            if (FAILED(hr = parse_track_form(This, stream, &chunk))) break;
 
     return SUCCEEDED(hr) ? S_OK : hr;
 }

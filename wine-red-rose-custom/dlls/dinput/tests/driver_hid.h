@@ -24,6 +24,7 @@
 #define __WINE_DRIVER_HID_H
 
 #include <stdarg.h>
+#include <stdbool.h>
 #include <stdlib.h>
 #include <stdio.h>
 
@@ -95,8 +96,8 @@ struct hid_device_desc
 /* kernel/user shared data */
 struct winetest_shared_data
 {
-    int running_under_wine;
-    int winetest_report_success;
+    bool running_under_wine;
+    bool winetest_report_success;
     int winetest_debug;
     LONG successes;
     LONG failures;
@@ -195,10 +196,10 @@ LONG winetest_muted_skipped = 0;
 LONG winetest_muted_todo_successes = 0;
 
 const char *winetest_platform;
-int winetest_platform_is_wine;
+bool winetest_platform_is_wine;
 int winetest_debug;
-int winetest_report_success;
-int winetest_color = 0;
+bool winetest_report_success;
+bool winetest_color = false;
 int winetest_time = 0;
 int winetest_start_time, winetest_last_time;
 

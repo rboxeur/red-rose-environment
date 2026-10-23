@@ -21,6 +21,7 @@ SOURCES = \
 	hr.po \
 	hu.po \
 	it.po \
+	id.po \
 	ja.po \
 	ka.po \
 	ko.po \

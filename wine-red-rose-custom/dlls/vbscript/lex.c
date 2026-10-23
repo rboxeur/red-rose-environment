@@ -166,6 +166,60 @@ static int check_keywords(parser_ctx_t *ctx, const WCHAR **lval)
     return 0;
 }
 
+/* Check if the next word, possibly after a line continuation, is one of the given words. */
+static BOOL is_next_word(parser_ctx_t *ctx, const WCHAR * const *words, unsigned cnt)
+{
+    const WCHAR *ptr = ctx->ptr, *end;
+    unsigned i, len;
+
+    while(ptr < ctx->end) {
+        while(ptr < ctx->end && (*ptr == ' ' || *ptr == '\t'))
+            ptr++;
+        if(ptr == ctx->end || *ptr != '_')
+            break;
+        end = ptr + 1;
+        while(end < ctx->end && (*end == ' ' || *end == '\t'))
+            end++;
+        if(end == ctx->end || (*end != '\n' && *end != '\r'))
+            return FALSE;
+        if(*end == '\r')
+            end++;
+        if(end < ctx->end && *end == '\n')
+            end++;
+        ptr = end;
+    }
+
+    for(end = ptr; end < ctx->end && is_identifier_char(*end); end++);
+    len = end - ptr;
+
+    for(i = 0; i < cnt; i++) {
+        if(len == wcslen(words[i]) && !wcsnicmp(ptr, words[i], len))
+            return TRUE;
+    }
+    return FALSE;
+}
+
+/* In a member declaration list default and property are keywords only when
+ * they start a function or property declaration: "Public Default" and
+ * "Private Property" declare member variables. */
+static BOOL is_member_name(parser_ctx_t *ctx, int token)
+{
+    static const WCHAR * const default_words[] = {L"function", L"property", L"sub"};
+    static const WCHAR * const property_words[] = {L"get", L"let", L"set"};
+
+    if(ctx->last_token != tPUBLIC && ctx->last_token != tPRIVATE && ctx->last_token != ',')
+        return FALSE;
+
+    switch(token) {
+    case tDEFAULT:
+        return !is_next_word(ctx, default_words, ARRAY_SIZE(default_words));
+    case tPROPERTY:
+        return !is_next_word(ctx, property_words, ARRAY_SIZE(property_words));
+    default:
+        return FALSE;
+    }
+}
+
 static int parse_identifier(parser_ctx_t *ctx, const WCHAR **ret)
 {
     const WCHAR *ptr = ctx->ptr++;
@@ -433,6 +487,8 @@ static int parse_next_token(void *lval, unsigned *loc, parser_ctx_t *ctx)
             ret = check_keywords(ctx, lval);
         if(!ret)
             return parse_identifier(ctx, lval);
+        if(is_member_name(ctx, ret))
+            return tIdentifier;
         if(ret != tREM)
             return ret;
         c = '\'';
@@ -462,7 +518,9 @@ static int parse_next_token(void *lval, unsigned *loc, parser_ctx_t *ctx)
          * expression) and a floating point number like ".2" .
          */
         c = ctx->ptr > ctx->code ? ctx->ptr[-1] : '\n';
-        if (is_identifier_char(c) || c == ')') {
+        if ((is_identifier_char(c) || c == ')')
+                && (ctx->last_token == tIdentifier || ctx->last_token == ')'
+                || ctx->last_token == tEMPTYBRACKETS || ctx->last_token == tME)) {
             ctx->ptr++;
             return '.';
         }

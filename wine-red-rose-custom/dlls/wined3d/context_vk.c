@@ -3874,7 +3874,6 @@ HRESULT wined3d_context_vk_init(struct wined3d_context_vk *context_vk, struct wi
 {
     VkCommandPoolCreateInfo command_pool_info;
     const struct wined3d_vk_info *vk_info;
-    struct wined3d_adapter_vk *adapter_vk;
     struct wined3d_device_vk *device_vk;
     VkResult vr;
 
@@ -3883,8 +3882,7 @@ HRESULT wined3d_context_vk_init(struct wined3d_context_vk *context_vk, struct wi
     memset(context_vk, 0, sizeof(*context_vk));
     wined3d_context_init(&context_vk->c, swapchain);
     device_vk = wined3d_device_vk(swapchain->device);
-    adapter_vk = wined3d_adapter_vk(device_vk->d.adapter);
-    context_vk->vk_info = vk_info = &adapter_vk->vk_info;
+    context_vk->vk_info = vk_info = &device_vk->vk_info;
 
     command_pool_info.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
     command_pool_info.pNext = NULL;

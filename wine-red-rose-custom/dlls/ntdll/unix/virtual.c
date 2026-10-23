@@ -2040,6 +2040,7 @@ static NTSTATUS get_vprot_flags( DWORD protect, unsigned int *vprot, BOOL image 
         *vprot = VPROT_EXEC | VPROT_READ | VPROT_WRITECOPY;
         break;
     case PAGE_NOACCESS:
+        if (protect & PAGE_GUARD) return STATUS_INVALID_PAGE_PROTECTION;
         *vprot = 0;
         break;
     default:

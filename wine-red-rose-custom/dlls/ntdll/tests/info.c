@@ -3749,6 +3749,7 @@ static void test_thread_info(void)
 {
     NTSTATUS status;
     ULONG len, data;
+    LARGE_INTEGER count;
 
     len = 0xdeadbeef;
     data = 0xcccccccc;
@@ -3772,6 +3773,35 @@ static void test_thread_info(void)
                                         &data, sizeof(data) + 1, &len );
     ok( status == STATUS_INFO_LENGTH_MISMATCH, "failed %lx\n", status );
     ok( data == 0xcccccccc, "wrong data %lx\n", data );
+    ok( len == 0xdeadbeef, "wrong len %lu\n", len );
+
+    len = 0xdeadbeef;
+    status = pNtQueryInformationThread( GetCurrentThread(), -1,
+                                        NULL, 0, &len );
+    ok( status == STATUS_INVALID_INFO_CLASS, "failed %lx\n", status );
+    ok( len == 0xdeadbeef, "wrong len %lu\n", len );
+
+    len = 0xdeadbeef;
+    count.QuadPart = 0xcccccccc;
+    status = pNtQueryInformationThread( GetCurrentThread(), ThreadPerformanceCount,
+                                        &count, sizeof(count), &len );
+    ok( !status, "failed %lx\n", status );
+    ok( len == sizeof(count), "wrong len %lu\n", len );
+
+    len = 0xdeadbeef;
+    count.QuadPart = 0xcccccccc;
+    status = pNtQueryInformationThread( GetCurrentThread(), ThreadPerformanceCount,
+                                        &count, sizeof(count) - 1, &len );
+    ok( status == STATUS_INFO_LENGTH_MISMATCH, "failed %lx\n", status );
+    ok( count.QuadPart == 0xcccccccc, "wrong data %s\n", wine_dbgstr_longlong(count.QuadPart) );
+    ok( len == 0xdeadbeef, "wrong len %lu\n", len );
+
+    len = 0xdeadbeef;
+    count.QuadPart = 0xcccccccc;
+    status = pNtQueryInformationThread( GetCurrentThread(), ThreadPerformanceCount,
+                                        &count, sizeof(count) + 1, &len );
+    ok( status == STATUS_INFO_LENGTH_MISMATCH, "failed %lx\n", status );
+    ok( count.QuadPart == 0xcccccccc, "wrong data %s\n", wine_dbgstr_longlong(count.QuadPart) );
     ok( len == 0xdeadbeef, "wrong len %lu\n", len );
 }
 

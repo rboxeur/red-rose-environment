@@ -57,6 +57,7 @@ static const ITextHost2Vtbl textHostVtbl;
 
 static BOOL listbox_registered;
 static BOOL combobox_registered;
+static WNDPROC combo_wndproc;
 
 static void host_init_props( struct host *host )
 {
@@ -1554,10 +1555,7 @@ LRESULT WINAPI RichEdit10ANSIWndProc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM
 
 static LRESULT WINAPI REComboWndProc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam )
 {
-    /* FIXME: Not implemented */
-    TRACE( "hwnd %p msg %04x (%s) %08Ix %08Ix\n",
-           hwnd, msg, get_msg_name( msg ), wparam, lparam );
-    return DefWindowProcW( hwnd, msg, wparam, lparam );
+    return CallWindowProcW( combo_wndproc, hwnd, msg, wparam, lparam );
 }
 
 static LRESULT WINAPI REListWndProc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam )
@@ -1598,10 +1596,15 @@ LRESULT WINAPI REExtendedRegisterClass( void )
 
     if (!combobox_registered)
     {
-        wc.style = CS_PARENTDC | CS_DBLCLKS | CS_GLOBALCLASS | CS_VREDRAW | CS_HREDRAW;
-        wc.lpfnWndProc = REComboWndProc;
-        wc.lpszClassName = L"REComboBox20W";
-        if (RegisterClassW( &wc )) combobox_registered = TRUE;
+        if (GetClassInfoW( NULL, L"ComboBox", &wc ))
+        {
+            combo_wndproc = wc.lpfnWndProc;
+            wc.style |= CS_GLOBALCLASS;
+            wc.lpfnWndProc = REComboWndProc;
+            wc.hInstance = NULL;
+            wc.lpszClassName = L"REComboBox20W";
+            if (RegisterClassW( &wc )) combobox_registered = TRUE;
+        }
     }
 
     result = 0;

@@ -13530,7 +13530,7 @@ msgstr ""
 msgid "%1: File Not Found\n"
 msgstr "%1: nun s'atopó'l ficheru\n"
 
-#: programs/attrib/attrib.rc:50
+#: programs/attrib/attrib.rc:51
 msgid ""
 "ATTRIB - Displays or changes file attributes.\n"
 "\n"
@@ -13571,6 +13571,12 @@ msgstr ""
 "  /S  Procesa los ficheros que concasen na carpeta actual y toles "
 "socarpetes.\n"
 "  /D  Procesa carpetes tamién.\n"
+
+#: programs/attrib/attrib.rc:32
+#, fuzzy
+#| msgid "Parameter error\n"
+msgid "Parameter format not correct\n"
+msgstr "Error del parámetru\n"
 
 #: programs/chcp.com/chcp.rc:28
 msgid "Active code page: %1!u!\n"
@@ -17354,6 +17360,7 @@ msgid "Mem Usage"
 msgstr "Usu de la memoria"
 
 #: programs/tasklist/tasklist.rc:35
+msgctxt "unit: kibibytes"
 msgid "K"
 msgstr "K"
 

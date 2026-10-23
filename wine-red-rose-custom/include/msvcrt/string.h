@@ -74,7 +74,9 @@ _ACRTIMP size_t  __cdecl strxfrm(char*,const char*,size_t);
 #endif
 
 
+#if defined(__WINESRC__) || defined(__WINE_EXTENSIONS__)
 static inline int strcasecmp(const char* s1, const char* s2) { return _stricmp(s1, s2); }
+#endif
 static inline int strcmpi(const char* s1, const char* s2) { return _strcmpi(s1, s2); }
 static inline char* strdup(const char* buf) { return _strdup(buf); }
 static inline int stricmp(const char* s1, const char* s2) { return _stricmp(s1, s2); }

@@ -108,7 +108,7 @@ HRESULT InternetTransport_Connect(InternetTransport *This,
         return IXP_E_CANT_FIND_HOST;
     }
 
-    for (ai_cur = ai; ai_cur; ai_cur = ai->ai_next)
+    for (ai_cur = ai; ai_cur; ai_cur = ai_cur->ai_next)
     {
         int so;
 

@@ -3033,6 +3033,7 @@ ME_TextEditor *ME_MakeEditor(ITextHost *texthost, BOOL bEmulateVersion10)
   ed->nLastTotalLength = ed->nTotalLength = 0;
   ed->nLastTotalWidth = ed->nTotalWidth = 0;
   ed->nUDArrowX = -1;
+  ed->imeStartIndex = -1;
   ed->nEventMask = 0;
   ed->nModifyStep = 0;
   ed->nTextLimit = TEXT_LIMIT_DEFAULT;
@@ -4249,6 +4250,34 @@ LRESULT editor_handle_message( ME_TextEditor *editor, UINT msg, WPARAM wParam,
     editor->imeStartIndex=-1;
     return 0;
   }
+  case WM_IME_REQUEST:
+    if (wParam == IMR_QUERYCHARPOSITION)
+    {
+      IMECHARPOSITION *pos = (IMECHARPOSITION *)lParam;
+      ME_Cursor cursor;
+      int x, y, height;
+      LONG ofs, to;
+      HWND hwnd;
+
+      if (!pos || FAILED( ITextHost2_TxGetWindow( editor->texthost, &hwnd ) )) return 0;
+
+      /* dwCharPos is relative to the composition string, which is inserted at imeStartIndex */
+      if (editor->imeStartIndex >= 0) ofs = editor->imeStartIndex;
+      else ME_GetSelectionOfs( editor, &ofs, &to );
+      ofs = min( ofs + pos->dwCharPos, ME_GetTextLength( editor ) );
+
+      ME_WrapMarkedParagraphs( editor );
+      cursor_from_char_ofs( editor, ofs, &cursor );
+      cursor_coords( editor, &cursor, &x, &y, &height );
+      pos->pt.x = x;
+      pos->pt.y = y;
+      pos->cLineHeight = height;
+      ClientToScreen( hwnd, &pos->pt );
+      ITextHost_TxGetClientRect( editor->texthost, &pos->rcDocument );
+      MapWindowPoints( hwnd, NULL, (POINT *)&pos->rcDocument, 2 );
+      return 1;
+    }
+    return 0;
   case EM_GETOLEINTERFACE:
     IRichEditOle_AddRef( editor->richole );
     *(IRichEditOle **)lParam = editor->richole;

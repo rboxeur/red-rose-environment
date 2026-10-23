@@ -14472,6 +14472,7 @@ struct test_send_buffering_data
     int buffer_size;
     int sent_size;
     SOCKET server;
+    SOCKET client;
     char *buffer;
 };
 
@@ -14498,13 +14499,24 @@ static DWORD WINAPI test_send_buffering_thread(void *arg)
     return 0;
 }
 
+static DWORD WINAPI test_send_exceeding_sndbuf_thread(void *arg)
+{
+    const struct test_send_buffering_data *params = arg;
+    int result;
+
+    result = send(params->client, params->buffer, params->buffer_size, 0);
+    ok(result == params->buffer_size, "Got %d, expected %d.\n", result, params->buffer_size);
+    return 0;
+}
+
 static void test_send_buffering(void)
 {
+    struct sockaddr_in addr = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
     static const char test_data[] = "abcdefg01234567";
-
     struct test_send_buffering_data d;
-    int ret, recv_size, i;
-    SOCKET client;
+    int ret, recv_size, i, value, len;
+    SOCKET client, listener, server;
+    char *recv_buffer;
     HANDLE thread;
 
     d.buffer_size = 1024 * 1024 * 50;
@@ -14575,6 +14587,59 @@ static void test_send_buffering(void)
     ok(!ret && !WSAGetLastError(), "got ret %d, error %u.\n", ret, WSAGetLastError());
     ok(recv_size == d.sent_size, "got %d, expected %d.\n", recv_size, d.sent_size);
     closesocket(client);
+
+    listener = socket(AF_INET, SOCK_STREAM, 0);
+    ok(listener != INVALID_SOCKET, "Failed to create socket: %u.\n", WSAGetLastError());
+    client = socket(AF_INET, SOCK_STREAM, 0);
+    ok(client != INVALID_SOCKET, "Failed to create socket: %u.\n", WSAGetLastError());
+    /* Set a certain and small send buffer size, so that we can stably reproduce
+       the issue on both Linux and macOS by sending a smaller buffer. */
+    value = 4 * 1024;
+    ret = setsockopt(client, SOL_SOCKET, SO_SNDBUF, (char *)&value, sizeof(value));
+    ok(!ret, "Failed to set SO_SNDBUF: %u.\n", WSAGetLastError());
+
+    ret = bind(listener, (const struct sockaddr *)&addr, sizeof(addr));
+    ok(!ret, "Failed to bind: %u.\n", WSAGetLastError());
+    ret = listen(listener, 1);
+    ok(!ret, "Failed to listen: %u.\n", WSAGetLastError());
+    len = sizeof(addr);
+    ret = getsockname(listener, (struct sockaddr *)&addr, &len);
+    ok(!ret, "Failed to get address: %u.\n", WSAGetLastError());
+    ret = connect(client, (struct sockaddr *)&addr, sizeof(addr));
+    ok(!ret, "Failed to connect: %u.\n", WSAGetLastError());
+    server = accept(listener, NULL, NULL);
+    ok(server != INVALID_SOCKET, "Failed to accept: %u.\n", WSAGetLastError());
+    closesocket(listener);
+
+    d.client = client;
+    d.buffer_size = 1024 * 1024;
+    d.buffer = malloc(d.buffer_size);
+    for (i = 0; i < d.buffer_size; ++i)
+        d.buffer[i] = test_data[i % sizeof(test_data)];
+    thread = CreateThread(NULL, 0, test_send_exceeding_sndbuf_thread, &d, 0, NULL);
+    ret = WaitForSingleObject(thread, 1000);
+    todo_wine ok(!ret, "Wait timed out.\n");
+
+    recv_size = 0;
+    recv_buffer = malloc(d.buffer_size);
+    memset(recv_buffer, 0, d.buffer_size);
+    while (recv_size < d.buffer_size && (ret = recv(server, recv_buffer, d.buffer_size, 0)) > 0)
+    {
+        for (i = 0; i < ret; ++i)
+        {
+            if (recv_buffer[i] != test_data[(recv_size + i) % sizeof(test_data)])
+                break;
+        }
+        ok(i == ret, "Data mismatch.\n");
+        recv_size += ret;
+    }
+    ok(recv_size == d.buffer_size, "Got %d, expected %d.\n", recv_size, d.buffer_size);
+    WaitForSingleObject(thread, INFINITE);
+    CloseHandle(thread);
+    closesocket(server);
+    closesocket(client);
+    free(d.buffer);
+    free(recv_buffer);
 }
 
 static void test_afunix(void)
@@ -14867,6 +14932,123 @@ static void test_afunix(void)
     }
 }
 
+static void test_WSAJoinLeaf(void)
+{
+    struct sockaddr_in addr, group;
+    SOCKET s, leaf;
+    int ret;
+
+    s = WSASocketW( AF_INET, SOCK_DGRAM, IPPROTO_UDP, NULL, 0,
+                    WSA_FLAG_OVERLAPPED | WSA_FLAG_MULTIPOINT_C_LEAF | WSA_FLAG_MULTIPOINT_D_LEAF );
+    ok( s != INVALID_SOCKET, "failed to create socket, error %u\n", WSAGetLastError() );
+
+    memset( &addr, 0, sizeof(addr) );
+    addr.sin_family = AF_INET;
+    addr.sin_addr.S_un.S_addr = htonl( INADDR_ANY );
+    ret = bind( s, (struct sockaddr *)&addr, sizeof(addr) );
+    ok( !ret, "failed to bind, error %u\n", WSAGetLastError() );
+
+    memset( &group, 0, sizeof(group) );
+    group.sin_family = AF_INET;
+    group.sin_addr.S_un.S_addr = inet_addr( "239.255.255.250" );
+    group.sin_port = htons( 1900 );
+
+    WSASetLastError( 0xdeadbeef );
+    leaf = WSAJoinLeaf( s, NULL, sizeof(group), NULL, NULL, NULL, NULL, JL_BOTH );
+    ok( leaf == INVALID_SOCKET, "expected failure\n" );
+    ok( WSAGetLastError() == WSAEFAULT, "got error %u\n", WSAGetLastError() );
+
+    WSASetLastError( 0xdeadbeef );
+    leaf = WSAJoinLeaf( s, (struct sockaddr *)&group, sizeof(struct sockaddr) - 1,
+                        NULL, NULL, NULL, NULL, JL_BOTH );
+    ok( leaf == INVALID_SOCKET, "expected failure\n" );
+    ok( WSAGetLastError() == WSAEFAULT, "got error %u\n", WSAGetLastError() );
+
+    leaf = WSAJoinLeaf( s, (struct sockaddr *)&group, sizeof(group),
+                        NULL, NULL, NULL, NULL, JL_BOTH );
+    ok( leaf != INVALID_SOCKET, "failed to join group, error %u\n", WSAGetLastError() );
+
+    closesocket( s );
+
+    /* A sender-only leaf does not need to join the group. */
+    s = WSASocketW( AF_INET, SOCK_DGRAM, IPPROTO_UDP, NULL, 0,
+                    WSA_FLAG_OVERLAPPED | WSA_FLAG_MULTIPOINT_C_LEAF | WSA_FLAG_MULTIPOINT_D_LEAF );
+    ok( s != INVALID_SOCKET, "failed to create socket, error %u\n", WSAGetLastError() );
+
+    leaf = WSAJoinLeaf( s, (struct sockaddr *)&group, sizeof(group),
+                        NULL, NULL, NULL, NULL, JL_SENDER_ONLY );
+    ok( leaf != INVALID_SOCKET, "failed to create sender-only leaf, error %u\n", WSAGetLastError() );
+
+    closesocket( s );
+}
+
+static void test_WSAJoinLeaf_ipv6(void)
+{
+    struct sockaddr_in6 addr, group;
+    SOCKET s, leaf;
+    int ret;
+
+    s = WSASocketW( AF_INET6, SOCK_DGRAM, IPPROTO_UDP, NULL, 0,
+                    WSA_FLAG_OVERLAPPED | WSA_FLAG_MULTIPOINT_C_LEAF | WSA_FLAG_MULTIPOINT_D_LEAF );
+    if (s == INVALID_SOCKET)
+    {
+        skip( "IPv6 not supported, skipping test\n" );
+        return;
+    }
+
+    memset( &addr, 0, sizeof(addr) );
+    addr.sin6_family = AF_INET6;
+    addr.sin6_addr = in6addr_any;
+    ret = bind( s, (struct sockaddr *)&addr, sizeof(addr) );
+    if (ret && WSAGetLastError() == WSAEADDRNOTAVAIL)
+    {
+        skip( "IPv6 not supported, skipping test\n" );
+        closesocket( s );
+        return;
+    }
+    ok( !ret, "failed to bind, error %u\n", WSAGetLastError() );
+
+    memset( &group, 0, sizeof(group) );
+    group.sin6_family = AF_INET6;
+    ret = inet_pton( AF_INET6, "ff01::1", &group.sin6_addr );
+    ok( ret, "got error %u\n", WSAGetLastError() );
+    group.sin6_port = htons( 12345 );
+
+    WSASetLastError( 0xdeadbeef );
+    leaf = WSAJoinLeaf( s, NULL, sizeof(group), NULL, NULL, NULL, NULL, JL_BOTH );
+    ok( leaf == INVALID_SOCKET, "expected failure\n" );
+    ok( WSAGetLastError() == WSAEFAULT, "got error %u\n", WSAGetLastError() );
+
+    WSASetLastError( 0xdeadbeef );
+    leaf = WSAJoinLeaf( s, (struct sockaddr *)&group, sizeof(struct sockaddr) - 1,
+                        NULL, NULL, NULL, NULL, JL_BOTH );
+    ok( leaf == INVALID_SOCKET, "expected failure\n" );
+    ok( WSAGetLastError() == WSAEFAULT, "got error %u\n", WSAGetLastError() );
+
+    WSASetLastError( 0xdeadbeef );
+    leaf = WSAJoinLeaf( s, (struct sockaddr *)&group, sizeof(struct sockaddr_in6) - 1,
+                        NULL, NULL, NULL, NULL, JL_BOTH );
+    ok( leaf == INVALID_SOCKET, "expected failure\n" );
+    ok( WSAGetLastError() == WSAEFAULT, "got error %u\n", WSAGetLastError() );
+
+    leaf = WSAJoinLeaf( s, (struct sockaddr *)&group, sizeof(group),
+                        NULL, NULL, NULL, NULL, JL_BOTH );
+    ok( leaf != INVALID_SOCKET, "failed to join group, error %u\n", WSAGetLastError() );
+
+    closesocket( s );
+
+    /* A sender-only leaf does not need to join the group. */
+    s = WSASocketW( AF_INET6, SOCK_DGRAM, IPPROTO_UDP, NULL, 0,
+                    WSA_FLAG_OVERLAPPED | WSA_FLAG_MULTIPOINT_C_LEAF | WSA_FLAG_MULTIPOINT_D_LEAF );
+    ok( s != INVALID_SOCKET, "failed to create socket, error %u\n", WSAGetLastError() );
+
+    leaf = WSAJoinLeaf( s, (struct sockaddr *)&group, sizeof(group),
+                        NULL, NULL, NULL, NULL, JL_SENDER_ONLY );
+    ok( leaf != INVALID_SOCKET, "failed to create sender-only leaf, error %u\n", WSAGetLastError() );
+
+    closesocket( s );
+}
+
 START_TEST( sock )
 {
     int i;
@@ -14953,6 +15135,8 @@ START_TEST( sock )
     test_connect_udp();
     test_tcp_sendto_recvfrom();
     test_broadcast();
+    test_WSAJoinLeaf();
+    test_WSAJoinLeaf_ipv6();
     test_send_buffering();
     test_afunix();
 

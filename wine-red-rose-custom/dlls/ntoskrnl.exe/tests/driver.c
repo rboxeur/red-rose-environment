@@ -278,7 +278,7 @@ static void test_queue(void)
 static void test_mdl_map(void)
 {
     char buffer[20] = "test buffer";
-    void *addr;
+    void *addr, *pool;
     MDL *mdl;
 
     mdl = IoAllocateMdl(buffer, sizeof(buffer), FALSE, FALSE, NULL);
@@ -294,7 +294,6 @@ static void test_mdl_map(void)
     MmUnmapLockedPages(addr, mdl);
 
     addr = MmMapLockedPagesSpecifyCache(mdl, KernelMode, MmCached, NULL, FALSE, NormalPagePriority);
-    todo_wine
     ok(addr != NULL, "MmMapLockedPagesSpecifyCache failed\n");
     if (addr != NULL)
         ok(!kmemcmp(addr, buffer, sizeof(buffer)), "Unexpected data in mapped memory\n");
@@ -303,6 +302,30 @@ static void test_mdl_map(void)
 
     MmUnlockPages(mdl);
     IoFreeMdl(mdl);
+
+    pool = ExAllocatePool(NonPagedPool, sizeof(buffer));
+    ok(pool != NULL, "ExAllocatePool failed\n");
+    memcpy(pool, buffer, sizeof(buffer));
+
+    mdl = IoAllocateMdl(pool, sizeof(buffer), FALSE, FALSE, NULL);
+    ok(mdl != NULL, "IoAllocateMdl failed\n");
+    ok(!(mdl->MdlFlags & MDL_SOURCE_IS_NONPAGED_POOL), "got flags %#x\n", mdl->MdlFlags);
+
+    MmBuildMdlForNonPagedPool(mdl);
+    ok(mdl->MdlFlags & MDL_SOURCE_IS_NONPAGED_POOL, "got flags %#x\n", mdl->MdlFlags);
+    ok(mdl->MappedSystemVa == (char *)mdl->StartVa + mdl->ByteOffset,
+       "got %p, expected %p\n", mdl->MappedSystemVa, (char *)mdl->StartVa + mdl->ByteOffset);
+    ok(!(mdl->MdlFlags & MDL_PAGES_LOCKED), "got flags %#x\n", mdl->MdlFlags);
+    ok(!(mdl->MdlFlags & MDL_MAPPED_TO_SYSTEM_VA), "got flags %#x\n", mdl->MdlFlags);
+
+    addr = MmMapLockedPages(mdl, KernelMode);
+    ok(addr != NULL, "MmMapLockedPages failed\n");
+    ok(mdl->MdlFlags & MDL_MAPPED_TO_SYSTEM_VA, "got flags %#x\n", mdl->MdlFlags);
+    if (addr != NULL)
+        ok(!kmemcmp(addr, buffer, sizeof(buffer)), "Unexpected data in mapped memory\n");
+
+    IoFreeMdl(mdl);
+    ExFreePool(pool);
 }
 
 static void test_init_funcs(void)
@@ -445,6 +468,7 @@ static void test_current_thread(BOOL is_system)
     PROCESS_BASIC_INFORMATION info;
     DISPATCHER_HEADER *header;
     HANDLE process_handle, id;
+    ULONG session_id;
     PEPROCESS current;
     PETHREAD thread;
     NTSTATUS ret;
@@ -472,6 +496,14 @@ static void test_current_thread(BOOL is_system)
     ok(PsGetThreadId((PETHREAD)KeGetCurrentThread()) == PsGetCurrentThreadId(), "thread IDs don't match\n");
     ok(PsIsSystemThread((PETHREAD)KeGetCurrentThread()) == is_system, "unexpected system thread\n");
     ok(ExGetPreviousMode() == is_system ? KernelMode : UserMode, "previous mode is not correct\n");
+
+    ok(PsGetThreadProcess(thread) == current, "got process %p, expected %p\n",
+       PsGetThreadProcess(thread), current);
+    ok(PsGetThreadProcess(thread) == IoThreadToProcess(thread), "got process %p, expected %p\n",
+       PsGetThreadProcess(thread), IoThreadToProcess(thread));
+    ok(PsGetProcessId(PsGetThreadProcess(thread)) == PsGetThreadProcessId(thread),
+       "process IDs don't match\n");
+
     if (!is_system)
     {
         ok(create_caller_thread == KeGetCurrentThread(), "thread is not create caller thread\n");
@@ -486,6 +518,16 @@ static void test_current_thread(BOOL is_system)
 
     id = PsGetProcessInheritedFromUniqueProcessId(current);
     ok(id == (HANDLE)info.InheritedFromUniqueProcessId, "unexpected process id %p\n", id);
+
+    session_id = 0xdeadbeef;
+    ret = ZwQueryInformationProcess(process_handle, ProcessSessionInformation, &session_id, sizeof(session_id), NULL);
+    ok(!ret, "ZwQueryInformationProcess failed: %#lx\n", ret);
+    ok(PsGetProcessSessionId(current) == session_id, "got session id %lu, expected %lu\n",
+       PsGetProcessSessionId(current), session_id);
+
+    /* the system process reports session 0 on windows */
+    todo_wine ok(!PsGetProcessSessionId(*pPsInitialSystemProcess), "got session id %lu for the system process\n",
+                 PsGetProcessSessionId(*pPsInitialSystemProcess));
 
     ret = ZwClose(process_handle);
     ok(!ret, "ZwClose failed: %#lx\n", ret);

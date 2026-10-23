@@ -3540,10 +3540,35 @@ static unsigned INT21_FindHelper(LPCWSTR fullPath, unsigned drive, unsigned coun
     if ((search_attr & ~(FA_UNUSED | FA_ARCHIVE | FA_RDONLY)) == FA_LABEL)
     {
         WCHAR path[] = {' ',':','\\',0};
+        WCHAR volume_label[MAX_PATH+1];
+        size_t total_len;
+        size_t extension_len;
+        size_t copy_len;
 
         if (count) return 0;
         path[0] = drive + 'A';
-        if (!GetVolumeInformationW(path, entry->cAlternateFileName, 13, NULL, NULL, NULL, NULL, 0)) return 0;
+        if (!GetVolumeInformationW(path, volume_label, ARRAY_SIZE(volume_label), NULL, NULL, NULL, NULL, 0)) return 0;
+
+        total_len = wcslen(volume_label);
+
+        if (total_len <= 8)
+        {
+            // 8 chars or fewer: direct copy + null terminate
+            wcsncpy(entry->cAlternateFileName, volume_label, 8);
+            entry->cAlternateFileName[total_len] = L'\0';
+        }
+        else
+        {
+            extension_len = total_len - 8;
+            copy_len = (extension_len < 3) ? extension_len : 3;
+            //Copy first 8 chars and '.'
+            wcsncpy(entry->cAlternateFileName, volume_label, 8);
+            entry->cAlternateFileName[8] = L'.';
+            //Copy extension
+            wcsncpy(entry->cAlternateFileName + 9, volume_label + 8, copy_len);
+            entry->cAlternateFileName[9 + copy_len] = L'\0';
+        }
+
         if (!entry->cAlternateFileName[0]) return 0;
         RtlSecondsSince1970ToTime( 0, (LARGE_INTEGER *)&entry->ftCreationTime );
         RtlSecondsSince1970ToTime( 0, (LARGE_INTEGER *)&entry->ftLastAccessTime );

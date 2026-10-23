@@ -223,6 +223,8 @@ static HRESULT mlang_getcsetinfo(const char *charset, MIMECSETINFO *mlang_info)
 static HCHARSET add_charset(struct list *list, MIMECSETINFO *mlang_info, HCHARSET handle)
 {
     charset_entry *charset = HeapAlloc(GetProcessHeap(), 0, sizeof(*charset));
+    if (!charset)
+        return NULL;
 
     WideCharToMultiByte(CP_ACP, 0, mlang_info->wszCharset, -1,
                         charset->cs_info.szName, sizeof(charset->cs_info.szName), NULL, NULL);
@@ -267,8 +269,12 @@ static HRESULT WINAPI MimeInternat_FindCharset(IMimeInternational *iface, LPCSTR
         EnterCriticalSection(&This->cs);
 
         if(SUCCEEDED(hr))
+        {
             *phCharset = add_charset(&This->charsets, &mlang_info,
                                      UlongToHandle(InterlockedIncrement(&This->next_charset_handle)));
+            if (!*phCharset)
+                hr = E_OUTOFMEMORY;
+        }
     }
 
     LeaveCriticalSection(&This->cs);

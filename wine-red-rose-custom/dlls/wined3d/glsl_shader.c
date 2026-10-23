@@ -1946,6 +1946,8 @@ static const char *shader_glsl_interpolation_qualifiers(enum wined3d_shader_inte
             return "flat ";
         case WINED3DSIM_LINEAR_NOPERSPECTIVE:
             return "noperspective ";
+        case WINED3DSIM_LINEAR_SAMPLE:
+            return "sample ";
         default:
             FIXME("Unhandled interpolation mode %#x.\n", mode);
         case WINED3DSIM_NONE:
@@ -11057,9 +11059,9 @@ static int glsl_program_key_compare(const void *key, const struct wine_rb_entry 
 
     if ((ret = wined3d_uint32_compare(k->vs_id, prog->vs.id)))
         return ret;
-    if ((ret = wined3d_uint32_compare(k->gs_id, prog->gs.id)))
-        return ret;
     if ((ret = wined3d_uint32_compare(k->ps_id, prog->ps.id)))
+        return ret;
+    if ((ret = wined3d_uint32_compare(k->gs_id, prog->gs.id)))
         return ret;
     if ((ret = wined3d_uint32_compare(k->hs_id, prog->hs.id)))
         return ret;

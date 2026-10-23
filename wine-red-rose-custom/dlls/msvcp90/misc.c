@@ -707,6 +707,7 @@ unsigned int __cdecl _Random_device(void)
 #define MTX_TIMED 0x4
 #define MTX_RECURSIVE 0x100
 #define MTX_LOCKED 3
+#define MTX_TIMEDOUT 2
 typedef struct
 {
     DWORD flags;
@@ -796,6 +797,41 @@ int __cdecl _Mtx_trylock(_Mtx_arg_t mtx)
 
     MTX_T_FROM_ARG(mtx)->count++;
     return 0;
+}
+
+/* critical_section does have a try_lock_for() (resolved dynamically like
+ * ctor/dtor/lock/unlock/try_lock above, see critical_section_try_lock_for()
+ * in dlls/msvcrt/concurrency.c for _MSVCR_VER >= 110), unlike cv_wait_for()
+ * which _Cnd_timedwait() below already delegates to directly. Delegating
+ * _Mtx_timedlock() to try_lock_for() the same way would mean duplicating
+ * _Mtx_trylock()'s thread-ownership and recursive-count bookkeeping
+ * (mtx->thread_id/mtx->count) around it instead of reusing that
+ * already-tested logic -- and the native SRWLOCK used for _MSVCP_VER >= 140
+ * has no timed acquire at all, so a from-scratch fallback would still be
+ * needed for that case regardless. This polls _Mtx_trylock() once per
+ * millisecond until it succeeds or the deadline computed from *xt has
+ * passed.
+ *
+ * On a timeout this returns MTX_TIMEDOUT (2), not whatever _Mtx_trylock()
+ * itself returns (MTX_LOCKED, 3): confirmed against real Windows via
+ * WineTestBot (job 164647) that native _Mtx_timedlock() reports a timeout
+ * with a distinct code from a plain trylock refusal, the same distinction
+ * _Cnd_timedwait() below already makes with CND_TIMEDOUT vs a plain
+ * wait_for() failure -- MTX_LOCKED is still what a losing, non-blocking
+ * _Mtx_trylock() call reports on its own, so it stays the internal poll
+ * condition here, just not the value handed back to the caller on
+ * timeout. */
+int __cdecl _Mtx_timedlock(_Mtx_arg_t mtx, const xtime *xt)
+{
+    int r;
+
+    while((r = _Mtx_trylock(mtx)) == MTX_LOCKED) {
+        if(_Xtime_diff_to_millis(xt) <= 0)
+            return MTX_TIMEDOUT;
+        Sleep(1);
+    }
+
+    return r;
 }
 
 void* __cdecl _Mtx_getconcrtcs(_Mtx_arg_t mtx)

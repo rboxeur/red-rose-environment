@@ -59,8 +59,8 @@ HGLOBAL RenderHDROP(LPITEMIDLIST pidlRoot, LPITEMIDLIST * apidl, UINT cidl)
 {
 	UINT i;
 	int rootlen = 0,size = 0;
-	WCHAR wszRootPath[MAX_PATH];
 	WCHAR wszFileName[MAX_PATH];
+	PIDLIST_ABSOLUTE fullPidl;
 	HGLOBAL hGlobal;
 	DROPFILES *pDropFiles;
 	int offset;
@@ -70,13 +70,11 @@ HGLOBAL RenderHDROP(LPITEMIDLIST pidlRoot, LPITEMIDLIST * apidl, UINT cidl)
 	/* get the size needed */
 	size = sizeof(DROPFILES);
 
-	SHGetPathFromIDListW(pidlRoot, wszRootPath);
-	PathAddBackslashW(wszRootPath);
-	rootlen = lstrlenW(wszRootPath);
-
 	for (i=0; i<cidl;i++)
 	{
-	  _ILSimpleGetTextW(apidl[i], wszFileName, MAX_PATH);
+	  fullPidl = ILCombine(pidlRoot, apidl[i]);
+	  SHGetPathFromIDListW(fullPidl, wszFileName);
+	  ILFree(fullPidl);
 	  size += (rootlen + lstrlenW(wszFileName) + 1) * sizeof(WCHAR);
 	}
 
@@ -91,12 +89,11 @@ HGLOBAL RenderHDROP(LPITEMIDLIST pidlRoot, LPITEMIDLIST * apidl, UINT cidl)
         pDropFiles->pFiles = offset * sizeof(WCHAR);
         pDropFiles->fWide = TRUE;
 
-	lstrcpyW(wszFileName, wszRootPath);
-
 	for (i=0; i<cidl;i++)
 	{
-
-	  _ILSimpleGetTextW(apidl[i], wszFileName + rootlen, MAX_PATH - rootlen);
+	  fullPidl = ILCombine(pidlRoot, apidl[i]);
+	  SHGetPathFromIDListW(fullPidl, wszFileName);
+	  ILFree(fullPidl);
 	  lstrcpyW(((WCHAR*)pDropFiles)+offset, wszFileName);
 	  offset += lstrlenW(wszFileName) + 1;
 	}

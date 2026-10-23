@@ -61,7 +61,8 @@ typedef struct {
     LONG ref;
 
     /* both paths are parsible from the desktop */
-    LPWSTR sPathTarget;     /* complete path to target used for enumeration and ChangeNotify */
+    LPWSTR sPathTarget;     /* complete path to user target used for enumeration and ChangeNotify */
+    LPWSTR sPathTargetAllUsers;     /* ditto for all-users desktop */
     LPITEMIDLIST pidlRoot;  /* absolute pidl */
 
     UINT cfShellIDList;        /* clipboardformat for IDropTarget */
@@ -320,9 +321,14 @@ static BOOL CreateDesktopEnumList(IEnumIDListImpl *list, DWORD dwFlags)
         add_shell_namespace_extensions(list, HKEY_CURRENT_USER);
     }
 
-    /* enumerate the elements in %windir%\desktop */
+    /* enumerate the elements in the user's desktop */
     ret = ret && SHGetSpecialFolderPathW(0, szPath, CSIDL_DESKTOPDIRECTORY, FALSE);
-    ret = ret && CreateFolderEnumList(list, szPath, dwFlags);
+    ret = ret && CreateFolderEnumList(list, szPath, dwFlags, FALSE);
+
+    /* enumerate the elements in the all-users/public desktop */
+    ret = ret && SHGetSpecialFolderPathW(0, szPath, CSIDL_COMMON_DESKTOPDIRECTORY, FALSE);
+    ret = ret && CreateFolderEnumList(list, szPath, dwFlags, TRUE);
+
 
     return ret;
 }
@@ -360,7 +366,14 @@ static HRESULT WINAPI ISF_Desktop_fnBindToObject (IShellFolder2 * iface,
     TRACE ("(%p)->(pidl=%p,%p,%s,%p)\n",
            This, pidl, pbcReserved, shdebugstr_guid (riid), ppvOut);
 
-    return SHELL32_BindToChild( This->pidlRoot, &CLSID_ShellFSFolder, This->sPathTarget, pidl, riid, ppvOut );
+    return SHELL32_BindToChild(
+        This->pidlRoot,
+        &CLSID_ShellFSFolder,
+        _ILIsAllUsers(pidl) ? This->sPathTargetAllUsers : This->sPathTarget,
+        pidl,
+        riid,
+        ppvOut
+    );
 }
 
 /**************************************************************************
@@ -664,7 +677,11 @@ static HRESULT WINAPI ISF_Desktop_fnGetDisplayNameOf (IShellFolder2 * iface,
             if ((GET_SHGDN_FOR(dwFlags) == SHGDN_FORPARSING) &&
                 (GET_SHGDN_RELATION(dwFlags) != SHGDN_INFOLDER))
             {
-                lstrcpynW(pszPath, This->sPathTarget, MAX_PATH - 1);
+                lstrcpynW(
+                    pszPath,
+                    _ILIsAllUsers(pidl) ? This->sPathTargetAllUsers : This->sPathTarget,
+                    MAX_PATH - 1
+                );
                 PathAddBackslashW(pszPath);
                 cLen = lstrlenW(pszPath);
             }
@@ -912,6 +929,7 @@ void release_desktop_folder(void)
     if (!cached_sf) return;
     SHFree(cached_sf->pidlRoot);
     SHFree(cached_sf->sPathTarget);
+    SHFree(cached_sf->sPathTargetAllUsers);
     LocalFree(cached_sf);
 }
 
@@ -922,6 +940,7 @@ HRESULT WINAPI ISF_Desktop_Constructor (
                 IUnknown * pUnkOuter, REFIID riid, LPVOID * ppv)
 {
     WCHAR szMyPath[MAX_PATH];
+    WCHAR szAllUsersPath[MAX_PATH];
 
     TRACE ("unkOut=%p %s\n", pUnkOuter, shdebugstr_guid (riid));
 
@@ -937,6 +956,9 @@ HRESULT WINAPI ISF_Desktop_Constructor (
         if (!SHGetSpecialFolderPathW( 0, szMyPath, CSIDL_DESKTOPDIRECTORY, FALSE ))
             return E_UNEXPECTED;
 
+        if (!SHGetSpecialFolderPathW( 0, szAllUsersPath, CSIDL_COMMON_DESKTOPDIRECTORY, FALSE ))
+            return E_UNEXPECTED;
+
         sf = LocalAlloc( LMEM_ZEROINIT, sizeof (IDesktopFolderImpl) );
         if (!sf)
             return E_OUTOFMEMORY;
@@ -947,12 +969,15 @@ HRESULT WINAPI ISF_Desktop_Constructor (
         sf->pidlRoot = _ILCreateDesktop();    /* my qualified pidl */
         sf->sPathTarget = SHAlloc( (lstrlenW(szMyPath) + 1)*sizeof(WCHAR) );
         lstrcpyW( sf->sPathTarget, szMyPath );
+        sf->sPathTargetAllUsers = SHAlloc( (lstrlenW(szAllUsersPath) + 1)*sizeof(WCHAR) );
+        lstrcpyW( sf->sPathTargetAllUsers, szAllUsersPath );
 
         if (InterlockedCompareExchangePointer((void *)&cached_sf, sf, NULL) != NULL)
         {
             /* some other thread already been here */
             SHFree( sf->pidlRoot );
             SHFree( sf->sPathTarget );
+            SHFree( sf->sPathTargetAllUsers );
             LocalFree( sf );
         }
     }

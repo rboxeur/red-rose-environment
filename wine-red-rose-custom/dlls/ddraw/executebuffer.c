@@ -758,6 +758,7 @@ static HRESULT WINAPI d3d_execute_buffer_SetExecuteData(IDirect3DExecuteBuffer *
     struct wined3d_box box = {0};
     HRESULT hr;
     DWORD buf_size = buffer->desc.dwBufferSize, copy_size;
+    unsigned int vertex_count;
 
     TRACE("iface %p, data %p.\n", iface, data);
 
@@ -767,12 +768,21 @@ static HRESULT WINAPI d3d_execute_buffer_SetExecuteData(IDirect3DExecuteBuffer *
         return DDERR_INVALIDPARAMS;
     }
 
-    /* Skip past previous vertex data. */
-    buffer->src_vertex_pos += buffer->data.dwVertexCount;
-
-    if (buffer->vertex_size < data->dwVertexCount)
+    vertex_count = data->dwVertexCount;
+    if (buf_size)
     {
-        unsigned int new_size = max(data->dwVertexCount, buffer->vertex_size * 2);
+        if (data->dwVertexOffset >= buf_size)
+            vertex_count = 0;
+        else
+            vertex_count = min(vertex_count, (buf_size - data->dwVertexOffset) / sizeof(D3DVERTEX));
+    }
+
+    /* Skip past previous vertex data. */
+    buffer->src_vertex_pos += buffer->staged_vertex_count;
+
+    if (buffer->vertex_size < vertex_count)
+    {
+        unsigned int new_size = max(vertex_count, buffer->vertex_size * 2);
         struct wined3d_buffer *src_buffer, *dst_buffer;
         struct wined3d_buffer_desc desc;
 
@@ -808,20 +818,20 @@ static HRESULT WINAPI d3d_execute_buffer_SetExecuteData(IDirect3DExecuteBuffer *
         buffer->vertex_size = new_size;
         buffer->src_vertex_pos = 0;
     }
-    else if (buffer->vertex_size - data->dwVertexCount < buffer->src_vertex_pos)
+    else if (buffer->vertex_size - vertex_count < buffer->src_vertex_pos)
     {
         buffer->src_vertex_pos = 0;
     }
 
-    if (data->dwVertexCount && (!buf_size || data->dwVertexOffset < buf_size))
+    if (vertex_count && (!buf_size || data->dwVertexOffset < buf_size))
     {
         box.left = buffer->src_vertex_pos * sizeof(D3DVERTEX);
-        box.right = box.left + data->dwVertexCount * sizeof(D3DVERTEX);
+        box.right = box.left + vertex_count * sizeof(D3DVERTEX);
         if (FAILED(hr = wined3d_resource_map(wined3d_buffer_get_resource(buffer->src_vertex_buffer),
                 0, &map_desc, &box, WINED3D_MAP_WRITE)))
             return hr;
 
-        copy_size = data->dwVertexCount * sizeof(D3DVERTEX);
+        copy_size = vertex_count * sizeof(D3DVERTEX);
         if (buf_size)
             copy_size = min(copy_size, buf_size - data->dwVertexOffset);
 
@@ -831,6 +841,7 @@ static HRESULT WINAPI d3d_execute_buffer_SetExecuteData(IDirect3DExecuteBuffer *
     }
 
     memcpy(&buffer->data, data, data->dwSize);
+    buffer->staged_vertex_count = vertex_count;
 
     if (TRACE_ON(ddraw))
         _dump_executedata(data);

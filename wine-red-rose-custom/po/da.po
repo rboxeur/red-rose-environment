@@ -14866,7 +14866,7 @@ msgstr ""
 msgid "%1: File Not Found\n"
 msgstr "%1: Filen ikke fundet\n"
 
-#: programs/attrib/attrib.rc:50
+#: programs/attrib/attrib.rc:51
 msgid ""
 "ATTRIB - Displays or changes file attributes.\n"
 "\n"
@@ -14905,6 +14905,12 @@ msgstr ""
 "      Specificer en fil eller filer som attrib skal behandle.\n"
 "  /S  Processer matchende filer i den nuværende mappe og undermapper.\n"
 "  /D  Processer også mapper.\n"
+
+#: programs/attrib/attrib.rc:32
+#, fuzzy
+#| msgid "Parameter error\n"
+msgid "Parameter format not correct\n"
+msgstr "Parameter fejl\n"
 
 #: programs/chcp.com/chcp.rc:28
 msgid "Active code page: %1!u!\n"
@@ -18590,8 +18596,7 @@ msgid "Mem Usage"
 msgstr "Hukommelse forbrug"
 
 #: programs/tasklist/tasklist.rc:35
-#, fuzzy
-#| msgid "OK"
+msgctxt "unit: kibibytes"
 msgid "K"
 msgstr "OK"
 

@@ -2452,11 +2452,11 @@ static void test_GetDIBits(void)
 
             /* lines > 0. Still fails */
             lines = GetDIBits(hdc, hbmp, 0, 1, NULL, bi, DIB_RGB_COLORS);
-            ok(lines == 0, "GetDIBits failed.\n");
+            ok(lines == 0, "GetDIBits succeeded.\n");
 
             /* buf != NULL. Still fails */
             lines = GetDIBits(hdc, hbmp, 0, 1, buf, bi, DIB_RGB_COLORS);
-            ok(lines == 0, "GetDIBits failed.\n");
+            ok(lines == 0, "GetDIBits succeeded.\n");
 
             /* Reset biBitCount to 0. Now it succeeds */
             bi->bmiHeader.biBitCount = 0;
@@ -2464,7 +2464,7 @@ static void test_GetDIBits(void)
             ok(lines == 1, "GetDIBits failed.\n");
         }
 
-        /* Test that GetDIBits() is rejecting DDB that's not 1-bit or 32-bit */
+        /* Test that GetDIBits() is rejecting DDBs that are not 1-bit or 32-bit for display DCs */
         memset(bi, 0, sizeof(*bi));
         bi->bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
         bi->bmiHeader.biWidth = 1;
@@ -2477,7 +2477,7 @@ static void test_GetDIBits(void)
         else
             ok(lines == 0, "GetDIBits succeeded.\n");
 
-        /* Same result when using a memory DC so it's not related the display DC */
+        /* Same result when using a display compatible DC */
         mem_dc = CreateCompatibleDC(hdc);
         SelectObject(mem_dc, hbmp);
         memset(bi, 0, sizeof(*bi));

@@ -191,12 +191,24 @@ HBITMAP16 WINAPI WinGCreateBitmap16(HDC16 hdc, BITMAPINFO *bmpi, SEGPTR *bits)
 SEGPTR WINAPI WinGGetDIBPointer16(HBITMAP16 hWinGBitmap, BITMAPINFO* bmpi)
 {
     struct dib_segptr_bits *bits;
-
-    if (bmpi) FIXME( "%04x %p: setting BITMAPINFO not supported\n", hWinGBitmap, bmpi );
+    DIBSECTION ds;
 
     LIST_FOR_EACH_ENTRY( bits, &dib_segptr_list, struct dib_segptr_bits, entry )
-        if (HBITMAP_16(bits->bmp) == hWinGBitmap) return MAKESEGPTR( bits->sel, 0 );
-
+        if (HBITMAP_16(bits->bmp) == hWinGBitmap)
+        {
+            if (bmpi)
+            {
+                FIXME( "%04x %p: BITMAPINFO color table support is a stub\n", hWinGBitmap, bmpi );
+                if (GetObjectW(bits->bmp, sizeof(DIBSECTION), &ds) == sizeof(DIBSECTION))
+                {
+                    bmpi->bmiHeader = ds.dsBmih;
+                    /* Invert Height */
+                    if (bmpi->bmiHeader.biHeight > 0)
+                        bmpi->bmiHeader.biHeight = -bmpi->bmiHeader.biHeight;
+                 }
+            }
+            return MAKESEGPTR( bits->sel, 0 );
+        }
     return 0;
 }
 

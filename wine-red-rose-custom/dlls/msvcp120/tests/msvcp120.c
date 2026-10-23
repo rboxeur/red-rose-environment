@@ -308,6 +308,8 @@ typedef struct
 #define MTX_TRY 0x2
 #define MTX_TIMED 0x4
 #define MTX_RECURSIVE 0x100
+#define MTX_LOCKED 3
+#define MTX_TIMEDOUT 2
 typedef struct
 {
     DWORD flags;
@@ -321,6 +323,7 @@ static void (__cdecl *p__Mtx_destroy)(_Mtx_t*);
 static int (__cdecl *p__Mtx_lock)(_Mtx_t*);
 static int (__cdecl *p__Mtx_unlock)(_Mtx_t*);
 static int (__cdecl *p__Mtx_trylock)(_Mtx_t*);
+static int (__cdecl *p__Mtx_timedlock)(_Mtx_t*, const xtime*);
 
 /* cnd */
 typedef void *_Cnd_t;
@@ -422,6 +425,8 @@ static void (__thiscall *p_vector_base_v4__Internal_resize)(
         void (__cdecl *copy)(void*, const void*, size_t), const void*);
 
 static const BYTE *p_byte_reverse_table;
+
+static unsigned int (__cdecl *pGetNextAsyncId)(void);
 
 static HMODULE msvcp;
 #define SETNOFAIL(x,y) x = (void*)GetProcAddress(msvcp,y)
@@ -795,6 +800,8 @@ static BOOL init(void)
             "_Mtx_unlock");
     SET(p__Mtx_trylock,
             "_Mtx_trylock");
+    SET(p__Mtx_timedlock,
+            "_Mtx_timedlock");
 
     SET(p__Cnd_init,
             "_Cnd_init");
@@ -816,6 +823,8 @@ static BOOL init(void)
             "_Cnd_do_broadcast_at_thread_exit");
 
     SET(p_byte_reverse_table, "?_Byte_reverse_table@details@Concurrency@@3QBEB");
+
+    SET(pGetNextAsyncId, "?GetNextAsyncId@platform@details@Concurrency@@YAIXZ");
 
     hdll = GetModuleHandleA("msvcr120.dll");
     p_setlocale = (void*)GetProcAddress(hdll, "setlocale");
@@ -2418,14 +2427,27 @@ static void test__Mtx(void)
         MTX_PLAIN|MTX_TRY, MTX_PLAIN|MTX_RECURSIVE, MTX_PLAIN|0xbeef
     };
     _Mtx_t mtx;
-    int i, r, expect;
+    xtime xt;
+    int i, r, expect, expect_timedlock;
 
     for (i=0; i<ARRAY_SIZE(flags); i++)
     {
-        if (flags[i] == MTX_PLAIN || flags[i] & MTX_RECURSIVE)
+        if (flags[i] == MTX_PLAIN || flags[i] & MTX_RECURSIVE) {
             expect = 0;
-        else
+            /* Real Windows reports a timeout for this one same-thread
+             * re-entry case (bare MTX_RECURSIVE, no MTX_PLAIN bit) that
+             * _Mtx_trylock()/_Mtx_lock() both allow, confirmed via
+             * WineTestBot; see the todo_wine_if() below. */
+            expect_timedlock = (flags[i] == MTX_RECURSIVE) ? MTX_TIMEDOUT : 0;
+        } else {
             expect = 3;
+            /* _Mtx_timedlock() reports a refusal with a different code
+             * (MTX_TIMEDOUT) than a plain _Mtx_trylock()/_Mtx_lock()
+             * refusal (MTX_LOCKED) -- confirmed against real Windows via
+             * WineTestBot, same distinction _Cnd_timedwait() already makes
+             * with CND_TIMEDOUT. */
+            expect_timedlock = MTX_TIMEDOUT;
+        }
 
         r = p__Mtx_init(&mtx, flags[i]);
         ok(!r, "failed to init mtx (flags %x)\n", flags[i]);
@@ -2440,9 +2462,108 @@ static void test__Mtx(void)
         ok(r == expect, "_Mtx_lock returned %x (flags %x)\n", r, flags[i]);
         if(!r) p__Mtx_unlock(&mtx);
 
+        /* Same-thread re-entry case, mirroring the _Mtx_lock test above: an
+         * already-expired deadline is enough to exercise the immediate
+         * success/MTX_TIMEDOUT paths without making the test suite wait.
+         * Actually blocking until a real timeout elapses, across threads, is
+         * covered separately by wine-dev/repro/mtx_timedlock_repro.c rather
+         * than here, to keep this test fast and deterministic. */
+        p_xtime_get(&xt, 1);
+        r = p__Mtx_timedlock(&mtx, &xt);
+        /* Not replicated in the implementation since no real caller passes
+         * MTX_RECURSIVE without also setting MTX_PLAIN or MTX_TIMED (that's
+         * what std::recursive_mutex/std::recursive_timed_mutex do). */
+        todo_wine_if(flags[i] == MTX_RECURSIVE)
+        ok(r == expect_timedlock, "_Mtx_timedlock returned %x (flags %x)\n", r, flags[i]);
+        ok(mtx->thread_id == GetCurrentThreadId(), "mtx.thread_id = %lx (flags %x)\n", mtx->thread_id, flags[i]);
+        ok(mtx->count == (r ? 1 : 2), "mtx.count = %lu, expected %u (flags %x)\n", mtx->count, r ? 1 : 2, flags[i]);
+        if(!r) p__Mtx_unlock(&mtx);
+
         p__Mtx_unlock(&mtx);
         p__Mtx_destroy(&mtx);
     }
+}
+
+struct mtx_timedlock_thread_data
+{
+    _Mtx_t mtx;
+    HANDLE locked_event;
+    HANDLE release_event;
+};
+
+static DWORD WINAPI mtx_timedlock_thread(void *arg)
+{
+    struct mtx_timedlock_thread_data *data = arg;
+    int r;
+
+    r = p__Mtx_lock(&data->mtx);
+    ok(!r, "_Mtx_lock returned %x\n", r);
+    SetEvent(data->locked_event);
+
+    ok(WaitForSingleObject(data->release_event, 5000) == WAIT_OBJECT_0,
+            "timed out waiting for release_event\n");
+    r = p__Mtx_unlock(&data->mtx);
+    ok(!r, "_Mtx_unlock returned %x\n", r);
+    return 0;
+}
+
+static void xtime_add_millis(xtime *xt, MSVCRT_long millis)
+{
+    xt->nsec += millis * 1000000;
+    xt->sec += xt->nsec / 1000000000;
+    xt->nsec %= 1000000000;
+}
+
+/* test__Mtx above only exercises same-thread re-entry (an already-expired
+ * deadline is enough to hit the immediate success/MTX_TIMEDOUT paths without
+ * making the suite wait). The actual point of _Mtx_timedlock -- genuinely
+ * waiting for another thread to either release the mutex or for the
+ * deadline to elapse -- is only covered here. */
+static void test__Mtx_timedlock_threads(void)
+{
+    struct mtx_timedlock_thread_data data;
+    HANDLE thread;
+    xtime xt;
+    int r;
+
+    /* MTX_TIMED matters here, unlike in test__Mtx above: a genuine
+     * cross-thread wait on a mutex created without it is not something
+     * real callers do (std::timed_mutex always passes MTX_TIMED) and real
+     * Windows does not handle it the same way, confirmed via WineTestBot. */
+    r = p__Mtx_init(&data.mtx, MTX_PLAIN | MTX_TIMED);
+    ok(!r, "failed to init mtx\n");
+    data.locked_event = CreateEventW(NULL, TRUE, FALSE, NULL);
+    ok(data.locked_event != NULL, "CreateEvent failed: 0x%lx\n", GetLastError());
+    data.release_event = CreateEventW(NULL, TRUE, FALSE, NULL);
+    ok(data.release_event != NULL, "CreateEvent failed: 0x%lx\n", GetLastError());
+
+    thread = CreateThread(NULL, 0, mtx_timedlock_thread, &data, 0, NULL);
+    ok(thread != NULL, "CreateThread failed: 0x%lx\n", GetLastError());
+    ok(WaitForSingleObject(data.locked_event, 5000) == WAIT_OBJECT_0,
+            "timed out waiting for locked_event\n");
+
+    /* mtx is held by the other thread and won't be released for a while:
+     * a short deadline must genuinely expire */
+    p_xtime_get(&xt, 1);
+    xtime_add_millis(&xt, 100);
+    r = p__Mtx_timedlock(&data.mtx, &xt);
+    ok(r == MTX_TIMEDOUT, "_Mtx_timedlock returned %x, expected timeout\n", r);
+
+    /* release the other thread partway through a much longer deadline: we
+     * must notice and acquire well before it elapses, not just at the end */
+    p_xtime_get(&xt, 1);
+    xtime_add_millis(&xt, 5000);
+    SetEvent(data.release_event);
+    r = p__Mtx_timedlock(&data.mtx, &xt);
+    ok(!r, "_Mtx_timedlock returned %x, expected success\n", r);
+    if(!r) p__Mtx_unlock(&data.mtx);
+
+    ok(WaitForSingleObject(thread, 5000) == WAIT_OBJECT_0,
+            "timed out waiting for thread\n");
+    CloseHandle(thread);
+    CloseHandle(data.locked_event);
+    CloseHandle(data.release_event);
+    p__Mtx_destroy(&data.mtx);
 }
 
 static void test_threads__Mtx(void)
@@ -3333,6 +3454,16 @@ static void test_data_exports(void)
     }
 }
 
+static void test_GetNextAsyncId(void)
+{
+    unsigned int id;
+
+    id = pGetNextAsyncId();
+    ok(id == 1, "Unexpected id %u.\n", id);
+    id = pGetNextAsyncId();
+    ok(id == 2, "Unexpected id %u.\n", id);
+}
+
 START_TEST(msvcp120)
 {
     if(!init()) return;
@@ -3370,6 +3501,7 @@ START_TEST(msvcp120)
     test_cnd();
     test__Pad();
     test__Mtx();
+    test__Mtx_timedlock_threads();
     test_threads__Mtx();
 
     test_vector_base_v4__Segment_index_of();
@@ -3379,6 +3511,8 @@ START_TEST(msvcp120)
     test_vbtable_size_exports();
 
     test_data_exports();
+
+    test_GetNextAsyncId();
 
     free_expect_struct();
     TlsFree(expect_idx);

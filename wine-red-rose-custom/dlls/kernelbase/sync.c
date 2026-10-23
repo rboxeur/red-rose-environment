@@ -1477,6 +1477,28 @@ BOOL WINAPI DECLSPEC_HOTPATCH DisconnectNamedPipe( HANDLE pipe )
                                           FSCTL_PIPE_DISCONNECT, NULL, 0, NULL, 0 ));
 }
 
+/***********************************************************************
+ *           GetNamedPipeClientComputerNameW   (kernelbase.@)
+ */
+BOOL WINAPI DECLSPEC_HOTPATCH GetNamedPipeClientComputerNameW( HANDLE pipe, LPWSTR name, ULONG name_length )
+{
+    FILE_PIPE_LOCAL_INFORMATION info;
+    IO_STATUS_BLOCK iosb;
+
+    TRACE( "%p, %p, %lu\n", pipe, name, name_length );
+
+    if (!name_length) return set_ntstatus(STATUS_BUFFER_TOO_SMALL);
+
+    if (NT_SUCCESS(NtQueryInformationFile( pipe, &iosb, &info, sizeof(info), FilePipeLocalInformation )))
+    {
+        SetLastError(ERROR_PIPE_LOCAL);
+        return FALSE;
+    }
+
+    FIXME( "remote pipes not implemented\n" );
+
+    return set_ntstatus(STATUS_NOT_IMPLEMENTED);
+}
 
 /***********************************************************************
  *           GetNamedPipeHandleStateW   (kernelbase.@)

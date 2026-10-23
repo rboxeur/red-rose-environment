@@ -61,7 +61,7 @@ BOOL AddToEnumList(IEnumIDListImpl *list, LPITEMIDLIST pidl)
 /**************************************************************************
  *  CreateFolderEnumList()
  */
-BOOL CreateFolderEnumList(IEnumIDListImpl *list, LPCWSTR lpszPath, DWORD dwFlags)
+BOOL CreateFolderEnumList(IEnumIDListImpl *list, LPCWSTR lpszPath, DWORD dwFlags, BOOL allusers)
 {
     LPITEMIDLIST pidl=NULL;
     WIN32_FIND_DATAW stffile;
@@ -91,13 +91,13 @@ BOOL CreateFolderEnumList(IEnumIDListImpl *list, LPCWSTR lpszPath, DWORD dwFlags
                  dwFlags & SHCONTF_FOLDERS &&
                  wcscmp(stffile.cFileName, L".") && wcscmp(stffile.cFileName, L".."))
                 {
-                    pidl = _ILCreateFromFindDataW(&stffile);
+                    pidl = _ILCreateFromFindDataW(&stffile, allusers);
                     succeeded = succeeded && AddToEnumList(list, pidl);
                 }
                 else if (!(stffile.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
                  && dwFlags & SHCONTF_NONFOLDERS)
                 {
-                    pidl = _ILCreateFromFindDataW(&stffile);
+                    pidl = _ILCreateFromFindDataW(&stffile, allusers);
                     succeeded = succeeded && AddToEnumList(list, pidl);
                 }
             }

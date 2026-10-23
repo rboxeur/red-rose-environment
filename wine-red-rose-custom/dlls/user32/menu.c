@@ -501,6 +501,13 @@ BOOL WINAPI SetMenuItemBitmaps( HMENU menu, UINT pos, UINT flags, HBITMAP unchec
     if (!NtUserThunkedMenuItemInfo( menu, pos, flags, NtUserGetMenuItemInfoW, &info, NULL ))
         return FALSE;
 
+    if ((uncheck && GetObjectType(uncheck) != OBJ_BITMAP) ||
+        (check && GetObjectType(check) != OBJ_BITMAP))
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
     info.fMask = MIIM_STATE | MIIM_CHECKMARKS;
     info.hbmpChecked = check;
     info.hbmpUnchecked = uncheck;

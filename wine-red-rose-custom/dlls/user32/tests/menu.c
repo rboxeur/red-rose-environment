@@ -34,11 +34,13 @@
 #include "wine/test.h"
 
 static ATOM atomMenuCheckClass;
+static UINT nccalcsize_count;
 
 static LRESULT WINAPI menu_check_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
 {
     switch (msg)
     {
+    case WM_NCCALCSIZE: nccalcsize_count++; break;
     case WM_ENTERMENULOOP:
         /* mark window as having entered menu loop */
         SetWindowLongPtrA(hwnd, GWLP_USERDATA, TRUE);
@@ -54,6 +56,9 @@ static LRESULT WINAPI menu_check_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LP
 static BOOL bMenuVisible;
 static INT popmenu;
 static BOOL got_input;
+static BOOL rebuild_menu_bar;
+static BOOL initmenu_rebuilt;
+static INT nccalcsize_calls_after_rebuild;
 static HMENU hMenus[4];
 
 #define MOD_SIZE 10
@@ -328,13 +333,14 @@ static void test_getmenubarinfo(void)
 
 static void test_GetMenuItemRect(void)
 {
+    MENUBARINFO info = { .cbSize = sizeof(MENUBARINFO) };
     HWND hwnd;
     HMENU hmenu;
     HMENU popup_hmenu;
     RECT window_rect;
     RECT item_rect;
     POINT client_top_left;
-    INT caption_height;
+    INT caption_height, item;
     BOOL ret;
 
     hwnd = CreateWindowW((LPCWSTR)MAKEINTATOM(atomMenuCheckClass), NULL, WS_OVERLAPPEDWINDOW, 0, 0, 100, 100, NULL,
@@ -379,6 +385,52 @@ static void test_GetMenuItemRect(void)
     ok(item_rect.bottom == client_top_left.y, "Expect item_rect.bottom %ld == %ld\n", item_rect.bottom,
        client_top_left.y);
 
+    nccalcsize_count = 0;
+    /* menu height is reset after AppendMenu */
+    while (GetMenuItemCount(hmenu) > 0) RemoveMenu(hmenu, 0, MF_BYPOSITION);
+    AppendMenuA(hmenu, MF_STRING, 0, "&Enabled");
+    AppendMenuA(hmenu, MF_STRING|MF_DISABLED, 0, "&Disabled");
+    ret = GetMenuBarInfo(hwnd, OBJID_MENU, 1, &info);
+    ok(ret, "GetMenuBarInfo failed\n");
+    ok(IsRectEmpty(&info.rcBar), "got %s\n", wine_dbgstr_rect(&info.rcBar));
+
+    /* GetMenuItemRect recomputes the menu layout */
+    ret = GetMenuItemRect(hwnd, hmenu, 0, &item_rect);
+    ok(ret, "GetMenuItemRect failed\n");
+    ok(!IsRectEmpty(&item_rect), "got %s\n", wine_dbgstr_rect(&item_rect));
+    ret = GetMenuBarInfo(hwnd, OBJID_MENU, 1, &info);
+    ok(ret, "GetMenuBarInfo failed\n");
+    ok(!IsRectEmpty(&info.rcBar), "got %s\n", wine_dbgstr_rect(&info.rcBar));
+
+    while (GetMenuItemCount(hmenu) > 0) RemoveMenu(hmenu, 0, MF_BYPOSITION);
+    AppendMenuA(hmenu, MF_STRING, 0, "&Enabled");
+    AppendMenuA(hmenu, MF_STRING|MF_DISABLED, 0, "&Disabled");
+    ret = GetMenuBarInfo(hwnd, OBJID_MENU, 1, &info);
+    ok(ret, "GetMenuBarInfo failed\n");
+    ok(IsRectEmpty(&info.rcBar), "got %s\n", wine_dbgstr_rect(&info.rcBar));
+
+    ret = GetMenuItemRect(hwnd, hmenu, 1, &item_rect);
+    ok(ret, "GetMenuItemRect failed\n");
+    ok(!IsRectEmpty(&item_rect), "got %s\n", wine_dbgstr_rect(&item_rect));
+    ret = GetMenuBarInfo(hwnd, OBJID_MENU, 1, &info);
+    ok(ret, "GetMenuBarInfo failed\n");
+    ok(!IsRectEmpty(&info.rcBar), "got %s\n", wine_dbgstr_rect(&info.rcBar));
+
+    /* MenuItemFromPoint recomputes the menu layout */
+    while (GetMenuItemCount(hmenu) > 0) RemoveMenu(hmenu, 0, MF_BYPOSITION);
+    AppendMenuA(hmenu, MF_STRING, 0, "&Enabled");
+    AppendMenuA(hmenu, MF_STRING|MF_DISABLED, 0, "&Disabled");
+    ret = GetMenuBarInfo(hwnd, OBJID_MENU, 1, &info);
+    ok(ret, "GetMenuBarInfo failed\n");
+    ok(IsRectEmpty(&info.rcBar), "got %s\n", wine_dbgstr_rect(&info.rcBar));
+
+    item = MenuItemFromPoint(hwnd, hmenu, *(POINT *)&item_rect);
+    ok(item == 1, "got %d\n", item);
+    ret = GetMenuBarInfo(hwnd, OBJID_MENU, 1, &info);
+    ok(ret, "GetMenuBarInfo failed\n");
+    ok(!IsRectEmpty(&info.rcBar), "got %s\n", wine_dbgstr_rect(&info.rcBar));
+
+    ok(!nccalcsize_count, "got %u WM_NCCALCSIZE\n", nccalcsize_count);
     DestroyWindow(hwnd);
 }
 
@@ -2225,6 +2277,7 @@ static struct menu_mouse_tests_s {
     WORD wVk[5]; /* keys */
     BOOL bMenuVisible;
     BOOL _todo_wine;
+    BOOL rebuild_menu_bar; /* during WM_INITMENU */
 } menu_tests[] = {
     /* for each test, send keys or clicks and check for menu visibility */
     { INPUT_KEYBOARD, {{0}}, {VK_MENU, 0}, TRUE, FALSE }, /* test 0 */
@@ -2259,6 +2312,12 @@ static struct menu_mouse_tests_s {
     { INPUT_MOUSE, {{1, 0}, {2, 0}, {0}}, {0}, TRUE, FALSE },
     { INPUT_MOUSE, {{3, 1}, {0}}, {0}, TRUE, FALSE },
     { INPUT_MOUSE, {{1, 1}, {0}}, {0}, FALSE, FALSE },
+
+    /* rebuild the menu bar inside WM_INITMENU, like Reason does */
+    { INPUT_MOUSE, {{1, 0}, {0}}, {0}, TRUE, FALSE, TRUE },
+    { INPUT_MOUSE, {{2, 1}, {0}}, {0}, FALSE, FALSE, FALSE },
+    { INPUT_KEYBOARD, {{0}}, {VK_MENU, 0}, TRUE, FALSE, TRUE },
+    { INPUT_KEYBOARD, {{0}}, {VK_ESCAPE, 0}, FALSE, FALSE, FALSE },
     { -1 }
 };
 
@@ -2314,6 +2373,9 @@ static DWORD WINAPI test_menu_input_thread(LPVOID lpParameter)
         int elapsed;
 
         got_input = i && menu_tests[i-1].bMenuVisible;
+        rebuild_menu_bar = menu_tests[i].rebuild_menu_bar;
+        initmenu_rebuilt = FALSE;
+        nccalcsize_calls_after_rebuild = 0;
 
         if (menu_tests[i].type == INPUT_KEYBOARD)
             for (j = 0; menu_tests[i].wVk[j] != 0; j++)
@@ -2372,10 +2434,37 @@ static LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam,
         case WM_ENTERMENULOOP:
             bMenuVisible = TRUE;
             break;
+        case WM_INITMENU:
+            if (rebuild_menu_bar)
+            {
+                hmenu = GetMenu(hWnd);
+                while (GetMenuItemCount(hmenu) > 0)
+                    RemoveMenu(hmenu, 0, MF_BYPOSITION);
+
+                AppendMenuA(hmenu, MF_STRING|MF_POPUP, (UINT_PTR)hMenus[2], "&Menu");
+                AppendMenuA(hmenu, MF_STRING, 0, "&Enabled");
+                AppendMenuA(hmenu, MF_STRING|MF_DISABLED, 0, "&Disabled");
+                initmenu_rebuilt = TRUE;
+            }
+            break;
+        case WM_NCCALCSIZE:
+            if (initmenu_rebuilt)
+                nccalcsize_calls_after_rebuild++;
+            
+            return DefWindowProcA( hWnd, msg, wParam, lParam );
         case WM_INITMENUPOPUP:
         case WM_UNINITMENUPOPUP:
         case WM_EXITMENULOOP:
+            break;
         case WM_MENUSELECT:
+            /* the selected bar item must have a valid (non-empty) rect, esp after a rebuild via WM_INITMENU */
+            if (rebuild_menu_bar && (HMENU)lParam == GetMenu(hWnd) && LOWORD(wParam) != 0xffff)
+            {
+                RECT rect;
+                BOOL success = GetMenuItemRect(hWnd, (HMENU)lParam, LOWORD(wParam), &rect);
+                ok(success && !IsRectEmpty(&rect), "selected menu bar item %u has empty rect\n", LOWORD(wParam));
+                ok(!nccalcsize_calls_after_rebuild, "Received %d WM_NCCALCSIZE messages after WM_INITMENU rebuilt the menu bar\n", nccalcsize_calls_after_rebuild);
+            }
             break;
 
         case WM_KEYDOWN:
@@ -4264,6 +4353,60 @@ if (0) /* FIXME: uncomment once Wine is fixed */ {
     DeleteObject(hbmp);
 }
 
+static void test_SetMenuItemBitmaps(void)
+{
+    MENUITEMINFOW info = { sizeof(info), MIIM_CHECKMARKS };
+    HBITMAP unchecked, checked, invalid = (HBITMAP)(ULONG_PTR)0x12345678;
+    struct
+    {
+        HBITMAP uncheck;
+        HBITMAP check;
+    } inputs[5];
+    unsigned int i;
+    HMENU menu;
+    DWORD error;
+    BOOL ret;
+
+    menu = CreatePopupMenu();
+    ok(!!menu, "CreatePopupMenu failed\n");
+    ret = AppendMenuW(menu, MF_STRING, 123, L"item");
+    ok(ret, "AppendMenuW failed\n");
+    unchecked = CreateBitmap(16, 16, 1, 1, NULL);
+    ok(!!unchecked, "CreateBitmap for unchecked item failed\n");
+    checked = CreateBitmap(16, 16, 1, 1, NULL);
+    ok(!!checked, "CreateBitmap for checked item failed\n");
+
+    inputs[0].uncheck = invalid;   inputs[0].check = NULL;
+    inputs[1].uncheck = NULL;      inputs[1].check = invalid;
+    inputs[2].uncheck = unchecked; inputs[2].check = invalid;
+    inputs[3].uncheck = invalid;   inputs[3].check = checked;
+    inputs[4].uncheck = invalid;   inputs[4].check = invalid;
+
+    for (i = 0; i < ARRAY_SIZE(inputs); ++i)
+    {
+        winetest_push_context("case %u", i);
+        ret = SetMenuItemBitmaps(menu, 123, MF_BYCOMMAND, unchecked, checked);
+        ok(ret, "SetMenuItemBitmaps failed\n");
+
+        SetLastError(0xdeadbeef);
+        ret = SetMenuItemBitmaps(menu, 123, MF_BYCOMMAND, inputs[i].uncheck, inputs[i].check);
+        error = GetLastError();
+        ok(!ret, "SetMenuItemBitmaps succeeded\n");
+        ok(error == ERROR_INVALID_PARAMETER, "Expected ERROR_INVALID_PARAMETER, got %lu\n", error);
+
+        info.hbmpUnchecked = info.hbmpChecked = NULL;
+        ret = GetMenuItemInfoW(menu, 0, TRUE, &info);
+        ok(ret, "GetMenuItemInfoW failed\n");
+        ok(info.hbmpUnchecked == unchecked && info.hbmpChecked == checked,
+           "Expected bitmaps %p/%p, got %p/%p\n", unchecked, checked, info.hbmpUnchecked, info.hbmpChecked);
+        winetest_pop_context();
+    }
+
+    DestroyMenu(menu);
+    DeleteObject(unchecked);
+    DeleteObject(checked);
+}
+
 START_TEST(menu)
 {
     register_menu_check_class();
@@ -4297,4 +4440,5 @@ START_TEST(menu)
     test_menu_circref();
     test_emptypopup();
     test_AppendMenu();
+    test_SetMenuItemBitmaps();
 }

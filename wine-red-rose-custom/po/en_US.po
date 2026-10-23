@@ -13652,7 +13652,7 @@ msgstr ""
 msgid "%1: File Not Found\n"
 msgstr "%1: File Not Found\n"
 
-#: programs/attrib/attrib.rc:50
+#: programs/attrib/attrib.rc:51
 msgid ""
 "ATTRIB - Displays or changes file attributes.\n"
 "\n"
@@ -13691,6 +13691,10 @@ msgstr ""
 "      Specifies a file or files for attrib to process.\n"
 "  /S  Processes matching files in the current folder and all subfolders.\n"
 "  /D  Processes folders as well.\n"
+
+#: programs/attrib/attrib.rc:32
+msgid "Parameter format not correct\n"
+msgstr "Parameter format not correct\n"
 
 #: programs/chcp.com/chcp.rc:28
 msgid "Active code page: %1!u!\n"
@@ -17410,6 +17414,7 @@ msgid "Mem Usage"
 msgstr "Mem Usage"
 
 #: programs/tasklist/tasklist.rc:35
+msgctxt "unit: kibibytes"
 msgid "K"
 msgstr "K"
 

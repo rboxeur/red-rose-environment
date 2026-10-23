@@ -2567,6 +2567,7 @@ static const char ok_with_length2[] =
 struct server_info {
     HANDLE hEvent;
     int port;
+    LONG request_count;
 };
 
 static int test_cache_gzip;
@@ -3036,6 +3037,96 @@ static DWORD CALLBACK server_thread(LPVOID param)
                 send(c, okmsg, sizeof okmsg-1, 0);
             else
                 send(c, noauthmsg, sizeof noauthmsg-1, 0);
+        }
+        if (strstr(buffer, "/test_http_keep_alive"))
+        {
+            char *msg;
+            static const char keep_alive_noauth[] =
+                "HTTP/1.1 %s\r\n"
+                "%s: Basic realm=\"placebo\"\r\n"
+                "Connection: keep-alive\r\n"
+                "Content-Length: 0\r\n"
+                "\r\n";
+            BOOL is_proxy = strstr(buffer, "/test_http_keep_alive_proxy") != NULL;
+
+            InterlockedIncrement(&si->request_count);
+            if (strstr(buffer, "Basic "))
+                send(c, okmsg, sizeof(okmsg)-1, 0);
+            else
+            {
+                msg = malloc((strlen(keep_alive_noauth) + 52));
+                snprintf(msg, strlen(keep_alive_noauth) + 52, keep_alive_noauth,
+                         is_proxy ? "407 Proxy Authentication Required" : "401 Unauthorized",
+                         is_proxy ? "Proxy-Authenticate" : "WWW-Authenticate");
+                send(c, msg, strlen(msg), 0);
+                free(msg);
+                continue;
+            }
+        }
+        if (strstr(buffer, "/test_ntlm_auth"))
+        {
+            char *msg;
+            static const char ntlm_auth_initial[] =
+                 "HTTP/1.1 %s\r\n"
+                 "%s: NTLM\r\n"
+                 "Content-Length: 0\r\n"
+                 "Connection: keep-alive\r\n"
+                 "\r\n";
+             static const char token_type2[] =
+                 "HTTP/1.1 %s\r\n"
+                 "%s: %s TlRMTVNTUAACAAAAFAAUADgAAAA1goliqLShQrgeHY0AAAAAAAAAACQAJABMAAAAAAAAAAAAAAB3AGkAbgBlAHMAZQByAHYAZQByAAIAFAB3AGkAbgBlAHMAZQByAHYAZQByAAEABAB3AHMAAAAAAA==\r\n"
+                 "%s: %s\r\n"
+                 "Content-Length: 0\r\n"
+                 "Connection: keep-alive\r\n"
+                 "\r\n";
+            static const char ntlm_auth_terminal[] =
+                "HTTP/1.1 %s\r\n"
+                "Content-Length: 0\r\n"
+                "Connection: close\r\n"
+                "\r\n";
+            BOOL is_proxy = strstr(buffer, "/test_ntlm_auth_proxy") != NULL;
+
+            InterlockedIncrement(&si->request_count);
+            if (InterlockedCompareExchange(&si->request_count, 0, 0) > 2)
+            {
+                msg = malloc((strlen(token_type2) + 34));
+                snprintf(msg, strlen(token_type2) + 34, ntlm_auth_terminal,
+                         is_proxy ? "407 Proxy Authentication Required" : "401 Unauthorized");
+                send(c, msg, strlen(msg), 0);
+                free(msg);
+            }
+            else if (strstr(buffer, "Negotiate "))
+            {
+                msg = malloc((strlen(token_type2) + 83));
+                snprintf(msg, strlen(token_type2) + 83, token_type2,
+                         is_proxy ? "407 Proxy Authentication Required" : "401 Unauthorized",
+                         is_proxy ? "Proxy-Authenticate" : "WWW-Authenticate", "Negotiate",
+                         is_proxy ? "Proxy-Authenticate" : "WWW-Authenticate", "NTLM");
+                send(c, msg, strlen(msg), 0);
+                free(msg);
+                continue;
+            }
+            else if (strstr(buffer, "NTLM "))
+            {
+                msg = malloc((strlen(token_type2) + 83));
+                snprintf(msg, strlen(token_type2) + 83, token_type2,
+                         is_proxy ? "407 Proxy Authentication Required" : "401 Unauthorized",
+                         is_proxy ? "Proxy-Authenticate" : "WWW-Authenticate", "NTLM",
+                         is_proxy ? "Proxy-Authenticate" : "WWW-Authenticate", "Negotiate");
+                send(c, msg, strlen(msg), 0);
+                free(msg);
+                continue;
+            }
+            else
+            {
+                msg = malloc((strlen(token_type2) + 52));
+                snprintf(msg, strlen(token_type2) + 52, ntlm_auth_initial,
+                         is_proxy ? "407 Proxy Authentication Required" : "401 Unauthorized",
+                         is_proxy ? "Proxy-Authenticate" : "WWW-Authenticate");
+                send(c, msg, strlen(msg), 0);
+                free(msg);
+                continue;
+            }
         }
         shutdown(c, 2);
         closesocket(c);
@@ -7192,6 +7283,120 @@ static void test_af_priority(int port)
     InternetCloseHandle(ses);
 }
 
+static void test_http_keep_alive(int port, LONG *request_count)
+{
+    HINTERNET session, connect, request;
+    char buffer[0x40];
+    LONG cnt;
+    BOOL ret;
+    DWORD r;
+    static CHAR username[] = "karl",
+                password[] = "1101";
+
+    InterlockedExchange(request_count, 0);
+
+    session = InternetOpenA("winetest", INTERNET_OPEN_TYPE_DIRECT, NULL, NULL, 0);
+    ok(session != NULL, "InternetOpen failed\n");
+
+    connect = InternetConnectA(session, "localhost", port, username, password, INTERNET_SERVICE_HTTP, 0, 0);
+    ok(connect != NULL, "InternetConnect failed\n");
+
+    request = HttpOpenRequestA(connect, NULL, "/test_http_keep_alive", NULL, NULL, NULL, 0, 0);
+    ok(request != NULL, "HttpOpenRequest failed\n");
+
+    ret = HttpSendRequestA(request, NULL, 0, NULL, 0);
+    ok(ret, "HttpSendRequest failed %lu\n", GetLastError());
+    test_status_code(request, 200);
+
+    cnt = InterlockedCompareExchange(request_count, 0, 0);
+    ok(cnt == 2, "got %ld requests, expected 2\n", cnt);
+
+    InternetCloseHandle(request);
+    InternetCloseHandle(connect);
+    InternetCloseHandle(session);
+
+    InterlockedExchange(request_count, 0);
+    sprintf(buffer, "localhost:%d\n", port);
+
+    session = InternetOpenA("winetest", INTERNET_OPEN_TYPE_PROXY, buffer, NULL, 0);
+    ok(session != NULL, "InternetOpen failed\n");
+
+    connect = InternetConnectA(session, "test.winehq.org", port, NULL, NULL, INTERNET_SERVICE_HTTP, 0, 0);
+    ok(connect != NULL, "InternetConnect failed\n");
+
+    request = HttpOpenRequestA(connect, "GET", "/test_http_keep_alive_proxy", NULL, NULL, NULL, 0, 0);
+    ok(request != NULL, "HttpOpenRequest failed\n");
+
+    r = InternetSetOptionA(request, INTERNET_OPTION_PROXY_USERNAME, username, sizeof(username) - 1);
+    ok(r, "failed to set user\n");
+    r = InternetSetOptionA(request, INTERNET_OPTION_PROXY_PASSWORD, password, sizeof(password) - 1);
+    ok(r, "failed to set password\n");
+
+    ret = HttpSendRequestA(request, NULL, 0, NULL, 0);
+    ok(ret, "HttpSendRequest failed %lu\n", GetLastError());
+    test_status_code(request, 200);
+
+    cnt = InterlockedCompareExchange(request_count, 0, 0);
+    ok(cnt == 2, "got %ld requests, expected 2\n", cnt);
+
+    InternetCloseHandle(request);
+    InternetCloseHandle(connect);
+    InternetCloseHandle(session);
+}
+
+static void test_ntlm_authentication(int port, LONG *request_count)
+{
+    HINTERNET session, connect, request;
+    char buffer[0x40];
+    LONG cnt;
+    BOOL ret;
+
+    InterlockedExchange(request_count, 0);
+
+    session = InternetOpenA("winetest", INTERNET_OPEN_TYPE_DIRECT, NULL, NULL, 0);
+    ok(session != NULL, "InternetOpen failed\n");
+
+    connect = InternetConnectA(session, "localhost", port, NULL, NULL, INTERNET_SERVICE_HTTP, 0, 0);
+    ok(connect != NULL, "InternetConnect failed\n");
+
+    request = HttpOpenRequestA(connect, NULL, "/test_ntlm_auth", NULL, NULL, NULL, 0, 0);
+    ok(request != NULL, "HttpOpenRequest failed\n");
+
+    ret = HttpSendRequestA(request, NULL, 0, NULL, 0);
+    ok(ret, "HttpSendRequest failed %lu\n", GetLastError());
+    test_status_code(request, 401);
+
+    cnt = InterlockedCompareExchange(request_count, 0, 0);
+    todo_wine ok(cnt == 2, "got %ld requests, expected 2\n", cnt);
+
+    InternetCloseHandle(request);
+    InternetCloseHandle(connect);
+    InternetCloseHandle(session);
+
+    InterlockedExchange(request_count, 0);
+    sprintf(buffer, "localhost:%d\n", port);
+
+    session = InternetOpenA("winetest", INTERNET_OPEN_TYPE_PROXY, buffer, NULL, 0);
+    ok(session != NULL, "InternetOpen failed\n");
+
+    connect = InternetConnectA(session, "test.winehq.org", port, NULL, NULL, INTERNET_SERVICE_HTTP, 0, 0);
+    ok(connect != NULL, "InternetConnect failed\n");
+
+    request = HttpOpenRequestA(connect, "GET", "/test_ntlm_auth_proxy", NULL, NULL, NULL, 0, 0);
+    ok(request != NULL, "HttpOpenRequest failed\n");
+
+    ret = HttpSendRequestA(request, NULL, 0, NULL, 0);
+    ok(ret, "HttpSendRequest failed %lu\n", GetLastError());
+    test_status_code(request, 407);
+
+    cnt = InterlockedCompareExchange(request_count, 0, 0);
+    todo_wine ok(cnt == 2, "got %ld requests, expected 2\n", cnt);
+
+    InternetCloseHandle(request);
+    InternetCloseHandle(connect);
+    InternetCloseHandle(session);
+}
+
 static void test_http_connection(void)
 {
     struct server_info si;
@@ -7223,6 +7428,8 @@ static void test_http_connection(void)
     test_basic_request(si.port, "GET", "/test6");
     test_basic_request(si.port, "GET", "/testF");
     test_connection_header(si.port);
+    test_ntlm_authentication(si.port, &si.request_count);
+    test_http_keep_alive(si.port, &si.request_count);
     test_header_override(si.port);
     test_cookie_header(si.port);
     test_basic_authentication(si.port);

@@ -964,6 +964,8 @@ HRESULT WINAPI UnregisterApplicationRestart(void)
     return S_OK;
 }
 
+#ifdef _WIN64
+
 /***********************************************************************
  *           CreateUmsCompletionList   (KERNEL32.@)
  */
@@ -1095,3 +1097,5 @@ BOOL WINAPI UmsThreadYield(void *param)
     SetLastError( ERROR_CALL_NOT_IMPLEMENTED );
     return FALSE;
 }
+
+#endif /* _WIN64 */

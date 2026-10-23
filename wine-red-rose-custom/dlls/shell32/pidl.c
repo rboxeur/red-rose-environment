@@ -1714,7 +1714,7 @@ LPITEMIDLIST _ILCreateGuidFromStrW(LPCWSTR szGUID)
     return _ILCreateGuid(PT_GUID, &iid);
 }
 
-LPITEMIDLIST _ILCreateFromFindDataW( const WIN32_FIND_DATAW *wfd )
+LPITEMIDLIST _ILCreateFromFindDataW( const WIN32_FIND_DATAW *wfd, BOOL allusers )
 {
     DWORD   wlen, alen;
     LPITEMIDLIST pidl;
@@ -1725,7 +1725,10 @@ LPITEMIDLIST _ILCreateFromFindDataW( const WIN32_FIND_DATAW *wfd )
 
     TRACE("(%s, %s)\n",debugstr_w(wfd->cAlternateFileName), debugstr_w(wfd->cFileName));
 
-    type = (wfd->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? PT_FOLDER : PT_VALUE;
+    if (allusers)
+        type = (wfd->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? PT_FOLDER_ALLUSERS : PT_VALUE_ALLUSERS;
+    else
+        type = (wfd->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? PT_FOLDER : PT_VALUE;
 
     alen = WideCharToMultiByte( CP_ACP, 0, wfd->cFileName, -1, NULL, 0, NULL, NULL );
     wlen = lstrlenW(wfd->cFileName) + 1;
@@ -1771,7 +1774,7 @@ HRESULT _ILCreateFromPathW(LPCWSTR szPath, LPITEMIDLIST* ppidl)
 
     FindClose(hFile);
 
-    *ppidl = _ILCreateFromFindDataW(&stffile);
+    *ppidl = _ILCreateFromFindDataW(&stffile, FALSE);
 
     return *ppidl ? S_OK : E_OUTOFMEMORY;
 }
@@ -1849,6 +1852,7 @@ DWORD _ILGetDrive(LPCITEMIDLIST pidl,LPSTR pOut, UINT uSize)
  *  _ILIsFolder()
  *  _ILIsValue()
  *  _ILIsPidlSimple()
+ *  _ILIsAllUsers()
  */
 BOOL _ILIsUnicode(LPCITEMIDLIST pidl)
 {
@@ -1906,7 +1910,7 @@ BOOL _ILIsFolder(LPCITEMIDLIST pidl)
 
     TRACE("(%p)\n",pidl);
 
-    return (pidl && lpPData && (PT_FOLDER == lpPData->type || PT_FOLDER1 == lpPData->type));
+    return (pidl && lpPData && (PT_FOLDER == lpPData->type || PT_FOLDER1 == lpPData->type || PT_FOLDER_ALLUSERS == lpPData->type));
 }
 
 BOOL _ILIsValue(LPCITEMIDLIST pidl)
@@ -1915,7 +1919,7 @@ BOOL _ILIsValue(LPCITEMIDLIST pidl)
 
     TRACE("(%p)\n",pidl);
 
-    return (pidl && lpPData && PT_VALUE == lpPData->type);
+    return (pidl && lpPData && (PT_VALUE == lpPData->type || PT_VALUE_ALLUSERS == lpPData->type));
 }
 
 BOOL _ILIsCPanelStruct(LPCITEMIDLIST pidl)
@@ -1925,6 +1929,15 @@ BOOL _ILIsCPanelStruct(LPCITEMIDLIST pidl)
     TRACE("(%p)\n",pidl);
 
     return (pidl && lpPData && (lpPData->type == 0));
+}
+
+BOOL _ILIsAllUsers(LPCITEMIDLIST pidl)
+{
+    LPPIDLDATA lpPData = _ILGetDataPointer(pidl);
+
+    TRACE("(%p)\n",pidl);
+
+    return (pidl && lpPData && (PT_VALUE_ALLUSERS == lpPData->type || PT_FOLDER_ALLUSERS == lpPData->type));
 }
 
 /**************************************************************************
@@ -2147,7 +2160,9 @@ static LPWSTR _ILGetTextPointerW(LPCITEMIDLIST pidl)
 
     case PT_FOLDER:
     case PT_FOLDER1:
+    case PT_FOLDER_ALLUSERS:
     case PT_VALUE:
+    case PT_VALUE_ALLUSERS:
     case PT_IESPECIAL1:
     case PT_IESPECIAL2:
         /*return (LPSTR)&(pdata->u.file.szNames);*/
@@ -2196,7 +2211,9 @@ LPSTR _ILGetTextPointer(LPCITEMIDLIST pidl)
 
     case PT_FOLDER:
     case PT_FOLDER1:
+    case PT_FOLDER_ALLUSERS:
     case PT_VALUE:
+    case PT_VALUE_ALLUSERS:
     case PT_IESPECIAL1:
     case PT_IESPECIAL2:
         return pdata->u.file.szNames;
@@ -2227,7 +2244,9 @@ static LPSTR _ILGetSTextPointer(LPCITEMIDLIST pidl)
     switch (pdata->type)
     {
     case PT_FOLDER:
+    case PT_FOLDER_ALLUSERS:
     case PT_VALUE:
+    case PT_VALUE_ALLUSERS:
     case PT_IESPECIAL1:
     case PT_IESPECIAL2:
         return pdata->u.file.szNames + strlen (pdata->u.file.szNames) + 1;
@@ -2331,7 +2350,9 @@ BOOL _ILGetFileDateTime(LPCITEMIDLIST pidl, FILETIME *pFt)
     switch (pdata->type)
     {
     case PT_FOLDER:
+    case PT_FOLDER_ALLUSERS:
     case PT_VALUE:
+    case PT_VALUE_ALLUSERS:
         DosDateTimeToFileTime(pdata->u.file.uFileDate, pdata->u.file.uFileTime, pFt);
         break;
     default:
@@ -2395,6 +2416,7 @@ DWORD _ILGetFileSize (LPCITEMIDLIST pidl, LPSTR pOut, UINT uOutSize)
     switch (pdata->type)
     {
     case PT_VALUE:
+    case PT_VALUE_ALLUSERS:
         dwSize = pdata->u.file.dwFileSize;
         if (pOut)
             StrFormatKBSizeA(dwSize, pOut, uOutSize);
@@ -2505,7 +2527,9 @@ DWORD _ILGetFileAttributes(LPCITEMIDLIST pidl, LPSTR pOut, UINT uOutSize)
     switch(pData->type)
     {
     case PT_FOLDER:
+    case PT_FOLDER_ALLUSERS:
     case PT_VALUE:
+    case PT_VALUE_ALLUSERS:
         wAttrib = pData->u.file.uFileAttribs;
         break;
     }

@@ -132,6 +132,8 @@ typedef struct
 	UINT		uState;
 	UINT		cidl;
 	LPITEMIDLIST	*apidl;
+	UINT            cidlAlloc;
+	BOOL            bSelectionCacheValid;
         LISTVIEW_SORT_INFO ListViewSortInfo;
 	ULONG			hNotify;	/* change notification handle */
 	HANDLE		hAccel;
@@ -140,6 +142,7 @@ typedef struct
 	IAdviseSink    *pAdvSink;
         IDropTarget*    pCurDropTarget; /* The sub-item, which is currently dragged over */
         IDataObject*    pCurDataObject; /* The dragged data-object */
+        BOOL            bSelectionChangePending;
         LONG            iDragOverItem;  /* Dragged over item's index, iff pCurDropTarget != NULL */
         UINT            cScrollDelay;   /* Send a WM_*SCROLL msg every 250 ms during drag-scroll */
         POINT           ptLastMousePos; /* Mouse position at last DragOver call */
@@ -201,6 +204,7 @@ static inline IShellViewImpl *impl_from_IShellFolderViewDual3(IShellFolderViewDu
 #define ID_LISTVIEW     1
 
 #define SHV_CHANGE_NOTIFY WM_USER + 0x1111
+#define SHV_SELECTION_CHANGE WM_USER + 0x1112
 
 /*windowsx.h */
 #define GET_WM_COMMAND_ID(wp, lp)               LOWORD(wp)
@@ -346,13 +350,51 @@ static DWORD ViewModeToListStyle(UINT ViewMode)
 	return dwStyle;
 }
 
+static const WCHAR listview_orig_proc[] = L"ORIG_PROC";
+
+static LRESULT CALLBACK listview_subclass_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
+{
+    WNDPROC orig_proc = (WNDPROC)GetPropW(hwnd, listview_orig_proc);
+    LVITEMW item;
+    LRESULT ret;
+
+    if (!orig_proc)
+        return 0;
+
+    if (msg == WM_DESTROY)
+    {
+        RemovePropW(hwnd, listview_orig_proc);
+        SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (DWORD_PTR)orig_proc);
+        return CallWindowProcW(orig_proc, hwnd, msg, wParam, lParam);
+    }
+
+    ret = CallWindowProcW(orig_proc, hwnd, msg, wParam, lParam);
+
+    /* Select all on Ctrl-A */
+    if (msg == WM_KEYDOWN)
+    {
+        if (wParam == 'A'
+                && (GetKeyState(VK_CONTROL) & 0x8000)
+                && !(lParam & 0x40000000))
+        {
+            item.stateMask = LVIS_SELECTED;
+            item.state = LVIS_SELECTED;
+            SendMessageW(hwnd, LVM_SETITEMSTATE, -1, (LPARAM)&item);
+        }
+    }
+
+    return ret;
+}
+
 /**********************************************************
 * ShellView_CreateList()
 *
 * - creates the list view window
 */
 static BOOL ShellView_CreateList (IShellViewImpl * This)
-{	DWORD dwStyle, dwExStyle;
+{
+    DWORD dwStyle, dwExStyle;
+    WNDPROC orig_proc;
 
 	TRACE("%p\n",This);
 
@@ -381,6 +423,8 @@ static BOOL ShellView_CreateList (IShellViewImpl * This)
 
 	if(!This->hWndList)
 	  return FALSE;
+        orig_proc = (WNDPROC)SetWindowLongPtrW(This->hWndList, GWLP_WNDPROC, (DWORD_PTR)listview_subclass_proc);
+        SetPropW(This->hWndList, listview_orig_proc, orig_proc);
 
         This->ListViewSortInfo.bIsAscending = TRUE;
         This->ListViewSortInfo.nHeaderID = -1;
@@ -696,6 +740,8 @@ static HRESULT ShellView_FillList(IShellViewImpl *This)
     IFolderView2_SetRedraw(folderview, TRUE);
 
     IEnumIDList_Release(pEnumIDList);
+    This->cidl = 0;
+    This->bSelectionCacheValid = TRUE;
     return S_OK;
 }
 
@@ -871,12 +917,48 @@ static void ShellView_MergeViewMenu(IShellViewImpl *This, HMENU hSubMenu)
 * RETURNS
 *  number of selected items
 */
+static BOOL ShellView_UpdateSelectionCache(IShellViewImpl *This, const NMLISTVIEW *nmlv)
+{
+    LPITEMIDLIST *apidl;
+    UINT capacity;
+
+    if (!This->bSelectionCacheValid)
+        return FALSE;
+
+    if (nmlv->uNewState & LVIS_SELECTED)
+    {
+        if (This->cidl == This->cidlAlloc)
+        {
+            if (This->cidlAlloc > UINT_MAX / 2)
+                return FALSE;
+            capacity = This->cidlAlloc ? This->cidlAlloc * 2 : 16;
+            apidl = SHAlloc(capacity * sizeof(*apidl));
+            if (!apidl)
+                return FALSE;
+            if (This->cidl)
+                memcpy(apidl, This->apidl, This->cidl * sizeof(*apidl));
+            SHFree(This->apidl);
+            This->apidl = apidl;
+            This->cidlAlloc = capacity;
+        }
+        This->apidl[This->cidl++] = (LPITEMIDLIST)nmlv->lParam;
+    }
+    else
+        return FALSE;
+
+    return TRUE;
+}
+
 static UINT ShellView_GetSelections(IShellViewImpl * This)
 {
 	LVITEMW	lvItem;
 	UINT	i = 0;
 
+	if (This->bSelectionCacheValid)
+	    return This->cidl;
+
 	SHFree(This->apidl);
+	This->cidlAlloc = 0;
 
 	This->cidl = SendMessageW(This->hWndList, LVM_GETSELECTEDCOUNT, 0, 0);
 	This->apidl = SHAlloc(This->cidl * sizeof(LPITEMIDLIST));
@@ -887,22 +969,22 @@ static UINT ShellView_GetSelections(IShellViewImpl * This)
 	{
 	  TRACE("-- Items selected =%u\n", This->cidl);
 
-	  lvItem.mask = LVIF_STATE | LVIF_PARAM;
-	  lvItem.stateMask = LVIS_SELECTED;
-	  lvItem.iItem = 0;
-	  lvItem.iSubItem = 0;
+          lvItem.mask = LVIF_PARAM;
+          lvItem.iSubItem = 0;
 
-	  while(ListView_GetItemW(This->hWndList, &lvItem) && (i < This->cidl))
-	  {
-	    if(lvItem.state & LVIS_SELECTED)
-	    {
-	      This->apidl[i] = (LPITEMIDLIST)lvItem.lParam;
-	      i++;
-	      TRACE("-- selected Item found\n");
-	    }
-	    lvItem.iItem++;
-	  }
+          lvItem.iItem = -1;
+          while (i < This->cidl &&
+                 (lvItem.iItem = SendMessageW(This->hWndList, LVM_GETNEXTITEM,
+                                              lvItem.iItem, LVNI_SELECTED)) != -1)
+          {
+            if (!ListView_GetItemW(This->hWndList, &lvItem))
+                break;
+            This->apidl[i++] = (LPITEMIDLIST)lvItem.lParam;
+            TRACE("-- selected Item found\n");
+          }
 	}
+	This->cidlAlloc = This->apidl ? This->cidl : 0;
+	This->bSelectionCacheValid = !This->cidl || (This->apidl && i == This->cidl);
 	return This->cidl;
 
 }
@@ -1316,6 +1398,18 @@ static LRESULT ShellView_OnCommand(IShellViewImpl * This,DWORD dwCmdID, DWORD dw
 * ShellView_OnNotify()
 */
 
+static BOOL ShellView_FlushSelectionChange(IShellViewImpl *This)
+{
+    if (!This->bSelectionChangePending)
+        return FALSE;
+
+    This->bSelectionChangePending = FALSE;
+    SendMessageW(This->hWndList, WM_SETREDRAW, TRUE, 0);
+    InvalidateRect(This->hWndList, NULL, TRUE);
+    OnStateChange(This, CDBOSC_SELCHANGE);  /* the browser will get the IDataObject now */
+    return TRUE;
+}
+
 static LRESULT ShellView_OnNotify(IShellViewImpl * This, UINT CtlID, LPNMHDR lpnmh)
 {	LPNMLISTVIEW lpnmlv = (LPNMLISTVIEW)lpnmh;
 	NMLVDISPINFOW *lpdi = (NMLVDISPINFOW *)lpnmh;
@@ -1371,11 +1465,14 @@ static LRESULT ShellView_OnNotify(IShellViewImpl * This, UINT CtlID, LPNMHDR lpn
 
 	  case LVN_DELETEITEM:
 	    TRACE("-- LVN_DELETEITEM %p\n",This);
+	    This->bSelectionCacheValid = FALSE;
 	    SHFree((LPITEMIDLIST)lpnmlv->lParam);     /*delete the pidl because we made a copy of it*/
 	    break;
 
 	  case LVN_DELETEALLITEMS:
 	    TRACE("-- LVN_DELETEALLITEMS %p\n",This);
+	    This->cidl = 0;
+	    This->bSelectionCacheValid = TRUE;
 	    return FALSE;
 
 	  case LVN_INSERTITEM:
@@ -1384,7 +1481,8 @@ static LRESULT ShellView_OnNotify(IShellViewImpl * This, UINT CtlID, LPNMHDR lpn
 
 	  case LVN_ITEMACTIVATE:
 	    TRACE("-- LVN_ITEMACTIVATE %p\n",This);
-	    OnStateChange(This, CDBOSC_SELCHANGE);  /* the browser will get the IDataObject now */
+	    if (!ShellView_FlushSelectionChange(This))
+	        OnStateChange(This, CDBOSC_SELCHANGE);  /* the browser will get the IDataObject now */
 	    break;
 
 	  case LVN_COLUMNCLICK:
@@ -1460,7 +1558,26 @@ static LRESULT ShellView_OnNotify(IShellViewImpl * This, UINT CtlID, LPNMHDR lpn
 
 	  case LVN_ITEMCHANGED:
 	    TRACE("-- LVN_ITEMCHANGED %p\n",This);
-	    OnStateChange(This, CDBOSC_SELCHANGE);  /* the browser will get the IDataObject now */
+	    if ((lpnmlv->uChanged & LVIF_STATE) &&
+	        ((lpnmlv->uOldState ^ lpnmlv->uNewState) & LVIS_SELECTED))
+	    {
+	        if (This->bSelectionCacheValid &&
+	            !ShellView_UpdateSelectionCache(This, lpnmlv))
+	            This->bSelectionCacheValid = FALSE;
+
+	        if (!This->bSelectionChangePending)
+	        {
+	            This->bSelectionChangePending = TRUE;
+	            SendMessageW(This->hWndList, WM_SETREDRAW, FALSE, 0);
+	            if (!PostMessageW(This->hWnd, SHV_SELECTION_CHANGE, 0, 0))
+	            {
+	                This->bSelectionChangePending = FALSE;
+	                SendMessageW(This->hWndList, WM_SETREDRAW, TRUE, 0);
+	                InvalidateRect(This->hWndList, NULL, TRUE);
+	                OnStateChange(This, CDBOSC_SELCHANGE);  /* the browser will get the IDataObject now */
+	            }
+	        }
+	    }
 	    break;
 
 	  case LVN_BEGINDRAG:
@@ -1700,6 +1817,7 @@ static LRESULT CALLBACK ShellView_WndProc(HWND hWnd, UINT uMessage, WPARAM wPara
 					GET_WM_COMMAND_CMD(wParam, lParam),
 					GET_WM_COMMAND_HWND(wParam, lParam));
 	  case SHV_CHANGE_NOTIFY: return ShellView_OnChange(pThis, (const LPCITEMIDLIST*)wParam, (LONG)lParam);
+	  case SHV_SELECTION_CHANGE: ShellView_FlushSelectionChange(pThis); return 0;
 
 	  case WM_CONTEXTMENU:  ShellView_DoContextMenu(pThis, LOWORD(lParam), HIWORD(lParam), FALSE);
 	                        return 0;
@@ -1712,6 +1830,7 @@ static LRESULT CALLBACK ShellView_WndProc(HWND hWnd, UINT uMessage, WPARAM wPara
           case WM_GETFONT:      return SendMessageW(pThis->hWndList, WM_GETFONT, wParam, lParam);
 
 	  case WM_DESTROY:	
+				pThis->bSelectionChangePending = FALSE;
 				SHChangeNotifyDeregister(pThis->hNotify);
 				RevokeDragDrop(pThis->hWnd);
 	                        break;

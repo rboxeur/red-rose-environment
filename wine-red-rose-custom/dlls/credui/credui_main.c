@@ -871,7 +871,7 @@ ULONG SEC_ENTRY SspiPromptForCredentialsW( PCWSTR target, void *info,
     DWORD len_password = ARRAY_SIZE(password);
     DWORD ret, flags;
     CREDUI_INFOW *cred_info = info;
-    SEC_WINNT_AUTH_IDENTITY_W *id = input_id;
+    SEC_WINNT_AUTH_IDENTITY_W *id;
 
     FIXME( "(%s, %p, %lu, %s, %p, %p, %p, %lx) stub\n", debugstr_w(target), info,
            error, debugstr_w(package), input_id, output_id, save, sspi_flags );
@@ -892,19 +892,23 @@ ULONG SEC_ENTRY SspiPromptForCredentialsW( PCWSTR target, void *info,
     if (!(sspi_flags & SSPIPFC_NO_CHECKBOX))
         flags |= CREDUI_FLAGS_SHOW_SAVE_CHECK_BOX;
 
-    if (!id) find_existing_credential( target, username, len_username, password, len_password );
+    if (!input_id) find_existing_credential( target, username, len_username, password, len_password );
     else
     {
-        if (id->User && id->UserLength > 0 && id->UserLength <= CREDUI_MAX_USERNAME_LENGTH)
+        const WCHAR *input_user, *input_domain, *input_password;
+
+        if (SspiEncodeAuthIdentityAsStrings( input_id, &input_user, &input_domain, &input_password ) != SEC_E_OK)
         {
-            memcpy( username, id->User, id->UserLength * sizeof(WCHAR) );
-            username[id->UserLength] = 0;
+            WARN( "failed to decode input identity\n" );
+            return ERROR_INVALID_PARAMETER;
         }
-        if (id->Password && id->PasswordLength > 0 && id->PasswordLength <= CREDUI_MAX_PASSWORD_LENGTH)
-        {
-            memcpy( password, id->Password, id->PasswordLength * sizeof(WCHAR) );
-            password[id->PasswordLength] = 0;
-        }
+
+        if (input_user) lstrcpynW( username, input_user, ARRAY_SIZE(username) );
+        if (input_password) lstrcpynW( password, input_password, ARRAY_SIZE(password) );
+
+        SspiLocalFree( (void *)input_user );
+        SspiLocalFree( (void *)input_domain );
+        SspiLocalFree( (void *)input_password );
     }
 
     if (!(ret = CredUIPromptForCredentialsW( cred_info, target, NULL, error, username,

@@ -500,7 +500,9 @@ static void process_hid_report(DEVICE_OBJECT *device, BYTE *report_buf, DWORD re
     RtlEnterCriticalSection(&ext->cs);
     list_add_tail(&ext->reports, &report->entry);
 
-    memcpy(last_report->buffer, report_buf, report_len);
+    /* The cached report is sized by the declared input report length, but
+     * devices may send longer reports, which hidclass.sys accepts. */
+    memcpy(last_report->buffer, report_buf, min(report_len, last_report->length));
 
     if ((irp = pop_pending_read(ext)))
     {
