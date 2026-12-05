@@ -1,7 +1,0 @@
-TESTDLL   = cabinet.dll
-IMPORTS   = cabinet
-
-SOURCES = \
-	extract.c \
-	fci.c \
-	fdi.c

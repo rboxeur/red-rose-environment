@@ -1,5 +1,0 @@
-TESTDLL   = msvidc32.dll
-IMPORTS   = msvfw32
-
-SOURCES = \
-	msvidc32.c

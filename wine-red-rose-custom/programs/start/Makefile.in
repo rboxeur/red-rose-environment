@@ -1,8 +1,0 @@
-MODULE    = start.exe
-IMPORTS   = advapi32 shell32 user32
-
-EXTRADLLFLAGS = -mconsole -municode
-
-SOURCES = \
-	start.c \
-	start.rc

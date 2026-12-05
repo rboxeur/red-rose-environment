@@ -1,4 +1,0 @@
-MODULE    = d3d8thk.dll
-
-SOURCES = \
-	version.rc

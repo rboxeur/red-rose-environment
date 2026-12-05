@@ -1,5 +1,0 @@
-TESTDLL  = winscard.dll
-IMPORTS  = winscard kernelbase
-
-SOURCES = \
-	winscard.c

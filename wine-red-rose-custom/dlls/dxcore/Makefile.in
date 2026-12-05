@@ -1,5 +1,0 @@
-MODULE  = dxcore.dll
-IMPORTS = dxgi
-
-SOURCES = \
-	dxcore.c
