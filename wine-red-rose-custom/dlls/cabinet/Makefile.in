@@ -1,0 +1,13 @@
+MODULE    = cabinet.dll
+IMPORTLIB = cabinet
+IMPORTS   = $(ZLIB_PE_LIBS)
+EXTRAINCL = $(ZLIB_PE_CFLAGS)
+
+SOURCES = \
+	cabinet.rc \
+	cabinet_main.c \
+	fci.c \
+	fdi.c \
+	liblzx_compress_common.c \
+	liblzx_lzx_common.c \
+	liblzx_lzx_compress.c

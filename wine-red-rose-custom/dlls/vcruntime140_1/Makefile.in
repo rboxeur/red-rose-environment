@@ -1,0 +1,8 @@
+MODULE  = vcruntime140_1.dll
+IMPORTS = vcruntime140
+PARENTSRC = ../msvcrt
+
+SOURCES = \
+	handler4.c \
+	main.c \
+	version.rc
