@@ -10,7 +10,7 @@ This repository provides my Wine build to play native Windows games on Linux. As
 -- this project was replaced by [UMU](https://github.com/Open-Wine-Components/umu-launcher).
 The main idea here is to provide almost the same idea as the original project but for my personal needs.
 
-### wine-red-rose-base-08
+### wine-red-rose-base-08-ge-proton
 
 It is a customized fork of [wine-ge-custom](https://github.com/GloriousEggroll/wine-ge-custom).
 It is based on latest Wine tag taken from Proton 8 (wine-bleeding-edge) from 2024 [tag=experimental-wine-bleeding-edge-8.0-82496-20240226-p479bb6-wa058f1-d9004c1-v806fd7].
@@ -24,7 +24,7 @@ Then
 I keep these Wine sources as-it-is as a reference.
 
 
-### wine-red-rose-base-09
+### wine-red-rose-base-09-ge-proton
 
 It is a customized fork of [wine-ge-custom](https://github.com/GloriousEggroll/wine-ge-custom). 
 It is based on latest Wine tag taken from Proton 9 (wine-bleeding-edge) from 2025 [tag=experimental-wine-bleeding-edge-9.0-191846-20250429-p965305-wfc8c710-d27b71a-v4ec9ec]. 
@@ -37,7 +37,7 @@ Then
 
 I keep these Wine sources as-it-is as a reference.
 
-### wine-red-rose-base-10
+### wine-red-rose-base-10-ge-proton
 
 Aligned with GE-Proton-10-34 modifications [Glorious Eggroll proton](https://github.com/GloriousEggroll/proton-ge-custom) from 2026 [tag=experimental-wine-bleeding-edge-10.0-347276-20260421-p3a484d-w5edc83-dd4486d-vf036a7] with following specifications
 
