@@ -16,8 +16,8 @@ It is a customized fork of [wine-ge-custom](https://github.com/GloriousEggroll/w
 It is based on latest Wine tag taken from Proton 8 (wine-bleeding-edge) from 2024 [tag=experimental-wine-bleeding-edge-8.0-82496-20240226-p479bb6-wa058f1-d9004c1-v806fd7].
 Then
 
-- changes taken from [Glorious Eggroll proton](https://github.com/GloriousEggroll/proton-ge-custom) version 8-26 were applied
-- a [patch was applied to remove any Steam dependancy](https://raw.githubusercontent.com/Frogging-Family/wine-tkg-git/refs/heads/master/wine-tkg-git/wine-tkg-patches/hotfixes/valve/de-steamify-80-be.mypatch) on this Wine version. Patch was taken from [Wine-TkG](https://github.com/Frogging-Family/wine-tkg-git.git).
+- Changes taken from [Glorious Eggroll proton](https://github.com/GloriousEggroll/proton-ge-custom) version 8-26 were applied
+- A [patch was applied to remove any Steam dependancy](https://raw.githubusercontent.com/Frogging-Family/wine-tkg-git/refs/heads/master/wine-tkg-git/wine-tkg-patches/hotfixes/valve/de-steamify-80-be.mypatch) on this Wine version. Patch was taken from [Wine-TkG](https://github.com/Frogging-Family/wine-tkg-git.git).
 - [Josh' theme patch](https://raw.githubusercontent.com/Frogging-Family/wine-tkg-git/refs/heads/master/wine-tkg-git/wine-tkg-patches/misc/josh-flat-theme/josh-flat-theme.patch) was applied.
 - My minor changes for Red Rose were applied.
 
@@ -30,8 +30,8 @@ It is a customized fork of [wine-ge-custom](https://github.com/GloriousEggroll/w
 It is based on latest Wine tag taken from Proton 9 (wine-bleeding-edge) from 2025 [tag=experimental-wine-bleeding-edge-9.0-191846-20250429-p965305-wfc8c710-d27b71a-v4ec9ec]. 
 Then
 
-- changes taken from [Glorious Eggroll proton](https://github.com/GloriousEggroll/proton-ge-custom) version GE-Proton-9-22 were applied
-- a [patch was applied to remove any Steam dependancy](https://raw.githubusercontent.com/Frogging-Family/wine-tkg-git/refs/heads/master/wine-tkg-git/wine-tkg-patches/hotfixes/valve/de-steamify-90-be.mypatch) on this Wine version. Patch was taken from [Wine-TkG](https://github.com/Frogging-Family/wine-tkg-git.git).
+- Changes taken from [Glorious Eggroll proton](https://github.com/GloriousEggroll/proton-ge-custom) version GE-Proton-9-22 were applied
+- A [patch was applied to remove any Steam dependancy](https://raw.githubusercontent.com/Frogging-Family/wine-tkg-git/refs/heads/master/wine-tkg-git/wine-tkg-patches/hotfixes/valve/de-steamify-90-be.mypatch) on this Wine version. Patch was taken from [Wine-TkG](https://github.com/Frogging-Family/wine-tkg-git.git).
 - [Josh' theme patch](https://raw.githubusercontent.com/Frogging-Family/wine-tkg-git/refs/heads/master/wine-tkg-git/wine-tkg-patches/misc/josh-flat-theme/josh-flat-theme.patch) was applied.
 - My minor changes for Red Rose were applied.
 
@@ -41,7 +41,7 @@ I keep these Wine sources as-it-is as a reference.
 
 Aligned with GE-Proton-10-34 modifications [Glorious Eggroll proton](https://github.com/GloriousEggroll/proton-ge-custom) from 2026 [tag=experimental-wine-bleeding-edge-10.0-347276-20260421-p3a484d-w5edc83-dd4486d-vf036a7] with following specifications
 
-- changes taken from [Glorious Eggroll proton](https://github.com/GloriousEggroll/proton-ge-custom) version GE-Proton-10-34 were applied
+- Changes taken from [Glorious Eggroll proton](https://github.com/GloriousEggroll/proton-ge-custom) version GE-Proton-10-34 were applied
 - [Patch to remove any Steam dependancy](https://raw.githubusercontent.com/Frogging-Family/wine-tkg-git/refs/heads/master/wine-tkg-git/wine-tkg-patches/hotfixes/valve/de-steamify-10.0-be.mypatch) was applied -- slightly modified.
 - [Glorious Eggroll's patch for wayland](https://github.com/GloriousEggroll/proton-ge-custom/blob/master/patches/wine-hotfixes/wine-wayland/0003-use-surfaceless-for-GST.patch) was neutered.
 - [Another Glorious Eggroll's patch for wayland](https://github.com/GloriousEggroll/proton-ge-custom/blob/master/patches/wine-hotfixes/wine-wayland/0301-winegstreamer-Fix-x11-gst-display.patch) was neutered.
@@ -51,6 +51,18 @@ Aligned with GE-Proton-10-34 modifications [Glorious Eggroll proton](https://git
 - Applied personal changes for Red Rose.
 
 I keep these Wine sources as-it-is as a reference.
+
+### wine-red-rose-base-11-dw-proton
+
+Aligned with DW-Proton-11-18 modifications [Dawn Winery proton]()
+
+- Changes taken from  wine-dwproton 11.0-18 [Dw-Proton](https://dawn.wine/dawn-winery/wine-dwproton/src/branch/dwproton/11.0-18)
+- [Steam dependancies](https://github.com/irtkll/wine-proton-patch/raw/main/还原部分wine功能.patch) were removed
+- [Kron4ek's patch to neuteur Proton](https://raw.githubusercontent.com/Kron4ek/Wine-Builds/refs/heads/master/fix-proton-compilation-and-version-output.patch) was applied
+- [Josh' theme patch](https://raw.githubusercontent.com/Frogging-Family/wine-tkg-git/refs/heads/master/wine-tkg-git/wine-tkg-patches/misc/josh-flat-theme/josh-flat-theme.patch) was applied
+- Applied some patches from GE-Proton 11-14 to 11-15
+- Applied personal patches (Red Rose)
+
 
 ### wine-red-rose-custom 
 
