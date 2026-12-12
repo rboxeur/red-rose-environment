@@ -54,7 +54,7 @@ I keep these Wine sources as-it-is as a reference.
 
 ### wine-red-rose-base-11-dw-proton
 
-Aligned with DW-Proton-11-18 modifications [Dawn Winery proton]()
+Aligned with DW-Proton-11-18 modifications [Dawn Winery proton](https://dawn.wine/dawn-winery/wine-dwproton)
 
 - Changes taken from  wine-dwproton 11.0-18 [Dw-Proton](https://dawn.wine/dawn-winery/wine-dwproton/src/branch/dwproton/11.0-18)
 - [Steam dependancies](https://github.com/irtkll/wine-proton-patch/raw/main/还原部分wine功能.patch) were removed
