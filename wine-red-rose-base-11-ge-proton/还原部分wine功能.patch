@@ -1,0 +1,2601 @@
+diff --git a/loader/wine.inf.in b/loader/wine.inf.in
+index 54ce77c0076..1b752459174 100644
+--- a/loader/wine.inf.in
++++ b/loader/wine.inf.in
+@@ -1106,6 +1106,7 @@ StartType=3
+ ErrorControl=1
+ 
+ [Services]
++HKLM,%CurrentVersion%\RunServices,"winemenubuilder",2,"%11%\winemenubuilder.exe -a -r"
+ HKLM,"System\CurrentControlSet\Services\Dnscache\Parameters",,16
+ HKLM,"System\CurrentControlSet\Services\Eventlog\Application",,16
+ HKLM,"System\CurrentControlSet\Services\Eventlog\System","Sources",0x10000,""
+diff --git a/programs/winemenubuilder/winemenubuilder.c b/programs/winemenubuilder/winemenubuilder.c
+index e874a903103..99ca50d8242 100644
+--- a/programs/winemenubuilder/winemenubuilder.c
++++ b/programs/winemenubuilder/winemenubuilder.c
+@@ -1082,8 +1082,7 @@ static HRESULT platform_write_icon(IStream *icoStream, ICONDIRENTRY *iconDirEntr
+     LARGE_INTEGER zero;
+ 
+     *nativeIdentifier = compute_native_identifier(exeIndex, icoPathW, destFilename);
+-    iconsDir = heap_wprintf(L"%s", L"c:\\proton_shortcuts\\icons");
+-    create_directories(iconsDir);
++    iconsDir = heap_wprintf(L"%s\\icons\\hicolor", xdg_data_dir);
+ 
+     for (i = 0; i < numEntries; i++)
+     {
+@@ -1250,7 +1249,7 @@ static BOOL write_desktop_entry(const WCHAR *link, const WCHAR *location, const
+     char *workdir_unix;
+     int needs_chmod = FALSE;
+     const WCHAR *name;
+-    WCHAR *shortcuts_dir;
++    const WCHAR *prefix = _wgetenv( L"WINECONFIGDIR" );
+ 
+     WINE_TRACE("(%s,%s,%s,%s,%s,%s,%s,%s,%s)\n", wine_dbgstr_w(link), wine_dbgstr_w(location),
+                wine_dbgstr_w(linkname), wine_dbgstr_w(path), wine_dbgstr_w(args),
+@@ -1258,12 +1257,11 @@ static BOOL write_desktop_entry(const WCHAR *link, const WCHAR *location, const
+                wine_dbgstr_w(wmclass));
+ 
+     name = PathFindFileNameW( linkname );
+-
+-    shortcuts_dir = heap_wprintf(L"%s", L"c:\\proton_shortcuts");
+-    create_directories(shortcuts_dir);
+-    location = heap_wprintf(L"%s\\%s.desktop", shortcuts_dir, name);
+-    heap_free(shortcuts_dir);
+-    needs_chmod = TRUE;
++    if (!location)
++    {
++        location = heap_wprintf(L"%s\\%s.desktop", xdg_desktop_dir, name);
++        needs_chmod = TRUE;
++    }
+ 
+     file = _wfopen( location, L"wb" );
+     if (file == NULL)
+@@ -1272,8 +1270,13 @@ static BOOL write_desktop_entry(const WCHAR *link, const WCHAR *location, const
+     fprintf(file, "[Desktop Entry]\n");
+     fprintf(file, "Name=%s\n", wchars_to_utf8_chars(name));
+     fprintf(file, "Exec=" );
+-
+-    fprintf(file, "\"%s\"", escape(path));
++    if (prefix)
++    {
++        char *path = wine_get_unix_file_name( prefix );
++        fprintf(file, "env \"WINEPREFIX=%s\" ", path);
++        heap_free( path );
++    }
++    fprintf(file, "wine \"%s\"", escape(path));
+     if (args) fprintf(file, " \"%s\"", escape(args) );
+     fputc( '\n', file );
+     fprintf(file, "Type=Application\n");
+@@ -1305,6 +1308,100 @@ static BOOL write_desktop_entry(const WCHAR *link, const WCHAR *location, const
+     return TRUE;
+ }
+ 
++static BOOL write_directory_entry(const WCHAR *directory, const WCHAR *location)
++{
++    FILE *file;
++
++    WINE_TRACE("(%s,%s)\n", wine_dbgstr_w(directory), wine_dbgstr_w(location));
++
++    file = _wfopen( location, L"wb" );
++    if (file == NULL)
++        return FALSE;
++
++    fprintf(file, "[Desktop Entry]\n");
++    fprintf(file, "Type=Directory\n");
++    if (wcscmp(directory, L"wine") == 0)
++    {
++        fprintf(file, "Name=Wine\n");
++        fprintf(file, "Icon=wine\n");
++    }
++    else
++    {
++        fprintf(file, "Name=%s\n", wchars_to_utf8_chars(directory));
++        fprintf(file, "Icon=folder\n");
++    }
++
++    fclose(file);
++    return TRUE;
++}
++
++static BOOL write_menu_file(const WCHAR *windows_link, const WCHAR *link)
++{
++    WCHAR tempfilename[MAX_PATH];
++    FILE *tempfile = NULL;
++    WCHAR *filename, *lastEntry, *menuPath;
++    int i;
++    int count = 0;
++    BOOL ret = FALSE;
++
++    WINE_TRACE("(%s)\n", wine_dbgstr_w(link));
++
++    GetTempFileNameW( xdg_menu_dir, L"mnu", 0, tempfilename );
++    if (!(tempfile = _wfopen( tempfilename, L"wb" ))) return FALSE;
++
++    fprintf(tempfile, "<!DOCTYPE Menu PUBLIC \"-//freedesktop//DTD Menu 1.0//EN\"\n");
++    fprintf(tempfile, "\"http://www.freedesktop.org/standards/menu-spec/menu-1.0.dtd\">\n");
++    fprintf(tempfile, "<Menu>\n");
++    fprintf(tempfile, "  <Name>Applications</Name>\n");
++
++    filename = heap_wprintf(L"wine\\%s.desktop", link);
++    lastEntry = filename;
++    for (i = 0; filename[i]; i++)
++    {
++        if (filename[i] == '\\')
++        {
++            WCHAR *dir_file_name;
++            const char *prefix = count ? "" : "wine-";
++
++            filename[i] = 0;
++            fprintf(tempfile, "  <Menu>\n");
++            fprintf(tempfile, "    <Name>%s%s</Name>\n",
++                    prefix, wchars_to_xml_text(filename));
++            fprintf(tempfile, "    <Directory>%s%s.directory</Directory>\n",
++                    prefix, wchars_to_xml_text(filename));
++            dir_file_name = heap_wprintf(L"%s\\desktop-directories\\%s%s.directory",
++                                         xdg_data_dir, count ? L"" : L"wine-", filename);
++            if (GetFileAttributesW( dir_file_name ) == INVALID_FILE_ATTRIBUTES)
++                write_directory_entry(lastEntry, dir_file_name);
++            free(dir_file_name);
++            filename[i] = '-';
++            lastEntry = &filename[i+1];
++            ++count;
++        }
++    }
++    filename[i] = 0;
++
++    fprintf(tempfile, "    <Include>\n");
++    fprintf(tempfile, "      <Filename>%s</Filename>\n", wchars_to_xml_text(filename));
++    fprintf(tempfile, "    </Include>\n");
++    for (i = 0; i < count; i++)
++         fprintf(tempfile, "  </Menu>\n");
++    fprintf(tempfile, "</Menu>\n");
++
++    menuPath = heap_wprintf(L"%s\\%s", xdg_menu_dir, filename);
++    lstrcpyW(menuPath + lstrlenW(menuPath) - lstrlenW(L".desktop"), L".menu");
++
++    fclose(tempfile);
++    ret = MoveFileExW( tempfilename, menuPath, MOVEFILE_REPLACE_EXISTING );
++    if (ret)
++        register_menus_entry(menuPath, windows_link);
++    else
++        DeleteFileW( tempfilename );
++    free(filename);
++    free(menuPath);
++    return ret;
++}
++
+ static BOOL write_menu_entry(const WCHAR *windows_link, const WCHAR *link, const WCHAR *path, const WCHAR *args,
+                              const WCHAR *descr, const WCHAR *workdir, const WCHAR *icon, const WCHAR *wmclass)
+ {
+@@ -1334,6 +1431,12 @@ static BOOL write_menu_entry(const WCHAR *windows_link, const WCHAR *link, const
+         goto end;
+     }
+ 
++    if (!write_menu_file(windows_link, link))
++    {
++        WINE_WARN("couldn't make menu file %s\n", wine_dbgstr_w(filename));
++        ret = FALSE;
++    }
++
+ end:
+     free(desktopPath);
+     free(filename);
+@@ -2745,7 +2848,20 @@ static BOOL init_xdg(void)
+ 
+ static BOOL associations_enabled(void)
+ {
+-    return FALSE;
++    BOOL ret = TRUE;
++    HKEY hkey;
++    BYTE buf[32];
++    DWORD len;
++
++    if ((hkey = open_associations_reg_key()))
++    {
++        len = sizeof(buf);
++        if (!RegQueryValueExA(hkey, "Enable", NULL, NULL, buf, &len))
++            ret = IS_OPTION_TRUE(buf[0]);
++        RegCloseKey( hkey );
++    }
++
++    return ret;
+ }
+ 
+ /***********************************************************************
+
+
+diff --git a/dlls/shell32/shellpath.c b/dlls/shell32/shellpath.c
+index 281ff3ea2fa..f242903ab0c 100644
+--- a/dlls/shell32/shellpath.c
++++ b/dlls/shell32/shellpath.c
+@@ -2665,6 +2665,180 @@ end:
+     return hr;
+ }
+ 
++static char *xdg_config;
++static DWORD xdg_config_len;
++
++static BOOL WINAPI init_xdg_dirs( INIT_ONCE *once, void *param, void **context )
++{
++    const WCHAR *var, *fmt = L"\\??\\unix%s/user-dirs.dirs";
++    char *p;
++    WCHAR *name, *ptr;
++    HANDLE file;
++    DWORD len;
++
++    if (!(var = _wgetenv( L"WINE_HOST_XDG_CONFIG_HOME" )) || var[0] != '/')
++    {
++        if (!(var = _wgetenv( L"WINEHOMEDIR" ))) return TRUE;
++        fmt = L"%s/.config/user-dirs.dirs";
++    }
++    len = lstrlenW(var) + lstrlenW(fmt);
++    name = malloc( len * sizeof(WCHAR) );
++    swprintf( name, len, fmt, var );
++    name[1] = '\\';  /* change \??\ to \\?\ */
++    for (ptr = name; *ptr; ptr++) if (*ptr == '/') *ptr = '\\';
++
++    file = CreateFileW( name, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, 0 );
++    free( name );
++    if (file != INVALID_HANDLE_VALUE)
++    {
++        len = GetFileSize( file, NULL );
++        if (!(xdg_config = malloc( len + 1 ))) return TRUE;
++        if (!ReadFile( file, xdg_config, len, &xdg_config_len, NULL ))
++        {
++            free( xdg_config );
++            xdg_config = NULL;
++        }
++        else
++        {
++            for (p = xdg_config; p < xdg_config + xdg_config_len; p++) if (*p == '\n') *p = 0;
++            *p = 0;  /* append null to simplify string parsing */
++        }
++        CloseHandle( file );
++    }
++    return TRUE;
++}
++
++static char *get_xdg_path( const char *var )
++{
++    static INIT_ONCE once;
++    char *p, *ret = NULL;
++    int i;
++
++    InitOnceExecuteOnce( &once, init_xdg_dirs, NULL, NULL );
++    if (!xdg_config) return NULL;
++
++    for (p = xdg_config; p < xdg_config + xdg_config_len; p += strlen(p) + 1)
++    {
++        while (*p == ' ' || *p == '\t') p++;
++        if (strncmp( p, var, strlen(var) )) continue;
++        p += strlen(var);
++        while (*p == ' ' || *p == '\t') p++;
++        if (*p != '=') continue;
++        p++;
++        while (*p == ' ' || *p == '\t') p++;
++        if (*p != '"') continue;
++        p++;
++        if (*p != '/' && strncmp( p, "$HOME/", 6 )) continue;
++
++        if (!(ret = malloc( strlen(p) + 1 ))) break;
++        for (i = 0; *p && *p != '"'; i++, p++)
++        {
++            if (*p == '\\' && p[1]) p++;
++            ret[i] = *p;
++        }
++        ret[i] = 0;
++        if (*p != '"')
++        {
++            free( ret );
++            ret = NULL;
++        }
++        break;
++    }
++    return ret;
++}
++
++static BOOL link_folder( HANDLE mgr, const UNICODE_STRING *path, const char *link )
++{
++    struct mountmgr_shell_folder *ioctl;
++    DWORD len = sizeof(*ioctl) + path->Length + strlen(link) + 1;
++    BOOL ret;
++
++    if (!(ioctl = malloc( len ))) return FALSE;
++    ioctl->create_backup = FALSE;
++    ioctl->folder_offset = sizeof(*ioctl);
++    ioctl->folder_size = path->Length;
++    memcpy( (char *)ioctl + ioctl->folder_offset, path->Buffer, ioctl->folder_size );
++    ioctl->symlink_offset = ioctl->folder_offset + ioctl->folder_size;
++    strcpy( (char *)ioctl + ioctl->symlink_offset, link );
++
++    ret = DeviceIoControl( mgr, IOCTL_MOUNTMGR_DEFINE_SHELL_FOLDER, ioctl, len, NULL, 0, NULL, NULL );
++    free( ioctl );
++    return ret;
++}
++
++/******************************************************************************
++ * create_link
++ *
++ * Sets up a symbolic link for one of the 'My Whatever' shell folders to point
++ * into the corresponding XDG directory.
++ */
++static void create_link( const WCHAR *path, const char *xdg_name, const char *default_name )
++{
++    UNICODE_STRING nt_name;
++    char *target = NULL;
++    HANDLE mgr;
++
++    if ((mgr = CreateFileW( MOUNTMGR_DOS_DEVICE_NAME, GENERIC_READ | GENERIC_WRITE,
++                            FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
++                            0, 0 )) == INVALID_HANDLE_VALUE)
++    {
++        FIXME( "failed to connect to mount manager\n" );
++        return;
++    }
++
++    nt_name.Buffer = NULL;
++    if (!RtlDosPathNameToNtPathName_U( path, &nt_name, NULL, NULL )) goto done;
++
++    if ((target = get_xdg_path( xdg_name )))
++    {
++        if (link_folder( mgr, &nt_name, target )) goto done;
++    }
++    link_folder( mgr, &nt_name, default_name );
++
++done:
++    RtlFreeUnicodeString( &nt_name );
++    free( target );
++    CloseHandle( mgr );
++}
++
++/******************************************************************************
++ * _SHCreateSymbolicLink  [Internal]
++ *
++ * Sets up a symbolic link for one of the special shell folders to point into
++ * the users home directory.
++ *
++ * PARAMS
++ *  nFolder [I] CSIDL identifying the folder.
++ */
++static void _SHCreateSymbolicLink(int nFolder, const WCHAR *path)
++{
++    DWORD folder = nFolder & CSIDL_FOLDER_MASK;
++
++    switch (folder) {
++        case CSIDL_PERSONAL:
++            create_link( path, "XDG_DOCUMENTS_DIR", "$HOME/Documents" );
++            break;
++        case CSIDL_DESKTOPDIRECTORY:
++            create_link( path, "XDG_DESKTOP_DIR", "$HOME/Desktop" );
++            break;
++        case CSIDL_MYPICTURES:
++            create_link( path, "XDG_PICTURES_DIR", "$HOME/Pictures" );
++            break;
++        case CSIDL_MYVIDEO:
++            create_link( path, "XDG_VIDEOS_DIR", "$HOME/Movies" );
++            break;
++        case CSIDL_MYMUSIC:
++            create_link( path, "XDG_MUSIC_DIR", "$HOME/Music" );
++            break;
++        case CSIDL_DOWNLOADS:
++            create_link( path, "XDG_DOWNLOAD_DIR", "$HOME/Downloads" );
++            break;
++        case CSIDL_TEMPLATES:
++            create_link( path, "XDG_TEMPLATES_DIR", "$HOME/Templates" );
++            break;
++    }
++}
++
+ /******************************************************************************
+  * SHGetFolderPathW			[SHELL32.@]
+  *
+@@ -2853,6 +3027,11 @@ HRESULT WINAPI SHGetFolderPathAndSubDirW(
+         goto end;
+     }
+ 
++    /* create symbolic links rather than directories for specific
++     * user shell folders */
++    if (!pszSubPath)
++        _SHCreateSymbolicLink(folder, szBuildPath);
++
+     /* create directory/directories */
+     ret = SHCreateDirectoryExW(hwndOwner, szBuildPath, NULL);
+     if (ret && ret != ERROR_ALREADY_EXISTS)
+diff --git a/dlls/user32/resources/oic_winlogo.ico b/dlls/user32/resources/oic_winlogo.ico
+index 8cdda91509f8434ce6417d1bd4eb14584173f353..ea183d07bf69e7b4cac5298de0e29b90e1e46abb 100644
+GIT binary patch
+literal 48230
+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
+
+literal 25214
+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
+ZkK)k~pd<t!`4#ir6WD&JQJS{<$p9&NWHSH&
+
+diff --git a/dlls/user32/resources/oic_winlogo.svg b/dlls/user32/resources/oic_winlogo.svg
+index 28fd6adfcb0..1d3b7f88123 100644
+--- a/dlls/user32/resources/oic_winlogo.svg
++++ b/dlls/user32/resources/oic_winlogo.svg
+@@ -1,67 +1,1237 @@
+ <?xml version="1.0" encoding="UTF-8" standalone="no"?>
+ <!-- Created with Inkscape (http://www.inkscape.org/) -->
+-<svg id="svg2" xmlns="http://www.w3.org/2000/svg" height="64" width="368" version="1.1" xmlns:xlink="http://www.w3.org/1999/xlink">
+- <defs id="defs4">
+-  <linearGradient id="linearGradient5060">
+-   <stop id="stop5062" stop-color="#000" offset="0"/>
+-   <stop id="stop5064" stop-color="#000" stop-opacity="0" offset="1"/>
+-  </linearGradient>
+-  <linearGradient id="linearGradient2868" y2="12.481" gradientUnits="userSpaceOnUse" x2="13.268" gradientTransform="matrix(2.930758,0,0,2.798505,-6.8849715,-10.229448)" y1="7.7191" x1="13.268">
+-   <stop id="stop4818-0" stop-color="#204a87" offset="0"/>
+-   <stop id="stop4820-8" stop-color="#204a87" stop-opacity="0" offset="1"/>
+-  </linearGradient>
+-  <linearGradient id="linearGradient2871" y2="21.768" gradientUnits="userSpaceOnUse" x2="17.881" gradientTransform="matrix(2.797614,0,0,2.581671,-5.888452,-9.136208)" y1="11.073" x1="17.881">
+-   <stop id="stop3834-9" stop-color="#FFF" offset="0"/>
+-   <stop id="stop3836-3" stop-color="#e0e0e0" offset="1"/>
+-  </linearGradient>
+-  <linearGradient id="linearGradient2904" y2="609.51" gradientUnits="userSpaceOnUse" x2="302.86" gradientTransform="matrix(0.06948302,0,0,0.02926477,7.740427,37.297124)" y1="366.65" x1="302.86">
+-   <stop id="stop5050-3" stop-color="#000" stop-opacity="0" offset="0"/>
+-   <stop id="stop5056-6" stop-color="#000" offset="0.5"/>
+-   <stop id="stop5052-5" stop-color="#000" stop-opacity="0" offset="1"/>
+-  </linearGradient>
+-  <radialGradient id="radialGradient2906" xlink:href="#linearGradient5060" gradientUnits="userSpaceOnUse" cy="486.65" cx="605.71" gradientTransform="matrix(0.06948302,0,0,0.02926477,7.7541012,37.297124)" r="117.14"/>
+-  <radialGradient id="radialGradient2908" xlink:href="#linearGradient5060" gradientUnits="userSpaceOnUse" cy="486.65" cx="605.71" gradientTransform="matrix(-0.06948302,0,0,0.02926477,57.953059,37.297124)" r="117.14"/>
+-  <linearGradient id="linearGradient2924" y2="12.481" gradientUnits="userSpaceOnUse" x2="13.268" gradientTransform="matrix(1.814278,0,0,1.599146,167.92682,14.726031)" y1="7.7191" x1="13.268">
+-   <stop id="stop4818" stop-color="#204a87" offset="0"/>
+-   <stop id="stop4820" stop-color="#204a87" stop-opacity="0" offset="1"/>
+-  </linearGradient>
+-  <linearGradient id="linearGradient2927" y2="21.768" gradientUnits="userSpaceOnUse" x2="17.881" gradientTransform="matrix(1.802735,0,0,1.699821,167.58318,12.915128)" y1="11.073" x1="17.881">
+-   <stop id="stop3834" stop-color="#FFF" offset="0"/>
+-   <stop id="stop3836" stop-color="#e0e0e0" offset="1"/>
+-  </linearGradient>
+-  <linearGradient id="linearGradient2954" y2="609.51" gradientUnits="userSpaceOnUse" x2="302.86" gradientTransform="matrix(0.04601554,0,0,0.01938076,175.36867,43.613881)" y1="366.65" x1="302.86">
+-   <stop id="stop5050" stop-color="#000" stop-opacity="0" offset="0"/>
+-   <stop id="stop5056" stop-color="#000" offset="0.5"/>
+-   <stop id="stop5052" stop-color="#000" stop-opacity="0" offset="1"/>
+-  </linearGradient>
+-  <radialGradient id="radialGradient2956" xlink:href="#linearGradient5060" gradientUnits="userSpaceOnUse" cy="486.65" cx="605.71" gradientTransform="matrix(0.04601554,0,0,0.01938076,175.37773,43.613881)" r="117.14"/>
+-  <radialGradient id="radialGradient2958" xlink:href="#linearGradient5060" gradientUnits="userSpaceOnUse" cy="486.65" cx="605.71" gradientTransform="matrix(-0.04601554,0,0,0.01938076,208.62229,43.613881)" r="117.14"/>
+- </defs>
+- <image id="icon:16-32" xlink:href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAAXNSR0IArs4c6QAAAAZiS0dEAP8A /wD/oL2nkwAAAAlwSFlzAAALEwAACxMBAJqcGAAAAAd0SU1FB9kMHhM0B7f9UZcAAAAddEVYdENv bW1lbnQAQ3JlYXRlZCB3aXRoIFRoZSBHSU1Q72QlbgAAATdJREFUOMuVkz1KA1EQgL95efGHuJ2d iOAhvIGdhY1XED2BZ7AXlJxDUgTSKRbeQfAMUTDJzozFe/uTbALJVMPszPdmPlhhy/DpHrAPBMCA GVLMEYDxZPQM3LFbvFxeXN+TAb5rjCcj92lBrFd05/zqcaunv14fchYagJlyfHK6FcBMq6wFcOf9 6aaRhoNDsgRSJbk3xawFUMPM0kw9WDUKOLikcvCQqsV82YGp1iPVuKysL4BIU205MFQtveLegCSR BHARxEGCbQCYNrfnSRFwbyiCECx0Ae6OqraWrwZBpOUCiDF2AarWcbBOguTe7gYYpVrr4DX28ml9 1gD6vYgMDpFagYA7gpAUeBYJMfSWAeWiHH58vt3u8ieVi3LIyoUROAAK4AgYAGf52zfwC/wAU+AP KAH+AaDZwemfuycXAAAAAElFTkSuQmCC " height="16" width="16" y="40" x="296"/>
+- <image id="icon:16-8" xlink:href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAMAAAAoLQ9TAAAAAXNSR0IArs4c6QAAAJNQTFRFAAAA IEqHNGWktriyur225eXl5eXm5ebl6Ofo6Ojo6ejo6urr6+vq6+vr7e3t7e3u7e7t7u7t7u7u7u/u 7+/v7+/w8O/v8O/w7/Dv7/Dw8PDw8fDw8fDx8PHw8PHx8vLy8/Ly8vPz8/Pz9PPz9fX19vX29fb2 9vb19vb29/f3+Pj4+Pn4+fn5+vv6/Pz7/v7+////Iww2HgAAAAF0Uk5TAEDm2GYAAAABYktHRACI BR1IAAAACXBIWXMAAAsTAAALEwEAmpwYAAAAB3RJTUUH2QweEzUZVOldtQAAAB10RVh0Q29tbWVu dABDcmVhdGVkIHdpdGggVGhlIEdJTVDvZCVuAAAAk0lEQVQY02XP2xJDMBSFYa2iIQkllFCHOMW5 7/90jX1hdPwza/bMd7c17dLjrx2+pwC229EGsN6PVoBlnudpnCZ1FoBRdq3se9l2cgQYaiFEpSbq AaDJ8pTzD0/zrAEQvkdd+nKp5wuAghCMHQdjQgqA0EYIPdWQHQIEpmEZKsswA4AyjljC3gmL4nIH /fybfn3+B2ZZDm0bX6BDAAAAAElFTkSuQmCC " height="16" width="16" y="40" x="320"/>
+- <image id="icon:16-4" xlink:href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQBAMAAADt3eJSAAAAAXNSR0IArs4c6QAAADBQTFRFAAAA fwAAAH8Af38AAAB/fwB/AH9/wMDAf39//wAAAP8A//8AAAD//wD/AP//////HPn1FAAAAAF0Uk5T AEDm2GYAAAABYktHRACIBR1IAAAACXBIWXMAAAsTAAALEwEAmpwYAAAAB3RJTUUH2QweEzUUKlgh CAAAAB10RVh0Q29tbWVudABDcmVhdGVkIHdpdGggVGhlIEdJTVDvZCVuAAAAJElEQVQI12NggAGO DjBoYOD4DwZAxhcXIPBHZsClqMWAWQoDAOdVTjtPQ6zyAAAAAElFTkSuQmCC " height="16" width="16" y="40" x="344.17"/>
+- <image id="icon:32-4" xlink:href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgBAMAAACBVGfHAAAAAXNSR0IArs4c6QAAADBQTFRFAAAA fwAAAH8Af38AAAB/fwB/AH9/wMDAf39//wAAAP8A//8AAAD//wD/AP//////HPn1FAAAAAF0Uk5T AEDm2GYAAAABYktHRACIBR1IAAAACXBIWXMAAA3XAAAN1wFCKJt4AAAAB3RJTUUH2QweEzk3JIof dgAAAClJREFUKM9jYCAIODpQQAMDx38UABT44oIE/MkTwDB0VID6AuhRSRAAAAkrYmgB0iZ2AAAA AElFTkSuQmCC " height="32" width="32" y="24" x="256"/>
+- <image id="icon:32-8" xlink:href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAMAAABEpIrGAAAAAXNSR0IArs4c6QAAAG9QTFRF+X8A SmyeS22eZ4OtjY2NkJCQkpKShZy9obPNorPN4ODg4eHh4uLi5OTk5ubm6Ojo6enp6+vr7e3t7u7u 7+/v8PDw8fHx8vLy8/Pz9PT09fX19vb29/f3+Pj4+fn5+vr6+/v7/Pz8/f39/v7+////3R6BLQAA AAF0Uk5TAEDm2GYAAAABYktHRACIBR1IAAAACXBIWXMAAA3XAAAN1wFCKJt4AAAAB3RJTUUH2Qwe EzoTM6SoZAAAAJpJREFUOMut09sSgiAUhWEztOwkFQgiihjv/4zl3t4uppn6rv+rNbOK4ne1yKg/ gQgJCmINUrkDysTBHtqCA7QFzRFoOHhlULBEaKEgBihyMEEczB6aKQgO4iUnC00UjAYaKfAa8hQM T2jg4AFx4O6Qo6CXUE+BbSFLgblBhoLuCnUU6AukKVBnSHFwgr4MpILkGlS561V/+PYbaPo4W9Ez G8kAAAAASUVORK5CYII= " height="32" width="32" y="24" x="216"/>
+- <image id="icon:48-4" xlink:href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAwBAMAAAClLOS0AAAAAXNSR0IArs4c6QAAADBQTFRFAAAA fwAAAH8Af38AAAB/fwB/AH9/wMDAf39//wAAAP8A//8AAAD//wD/AP//////HPn1FAAAAAF0Uk5T AEDm2GYAAAABYktHRACIBR1IAAAACXBIWXMAAA3XAAAN1wFCKJt4AAAAB3RJTUUH2QweEzckPrdz JgAAACxJREFUOMtjYKAi6MAKGBg4/mMFDQwcX1ywAP9BK4HTH6MSoxKjEjgLAOoBAJZ0Lf1Xifzp AAAAAElFTkSuQmCC " height="48" width="48" y="8" x="120"/>
+- <image id="icon:48-8" xlink:href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAMAAABg3Am1AAAAAXNSR0IArs4c6QAAAJZQTFRFiwAA RGeaSGudS22eVHWjV3ekZYKsZ4StjY2NdpC1j4+PeJK2hp2+iJ6/l6vHmazIqLnQqrrSq7vT4ODg 4eHh4uLi4+Pj5OTk5eXl5ubm5+fn6Ojo6urq6+vr7Ozs7e3t7u7u7+/v8PDw8fHx8vLy8/Pz9PT0 9fX19vb29/f3+Pj4+fn5+vr6+/v7/Pz8/f39/v7+////Br05+QAAAAF0Uk5TAEDm2GYAAAABYktH RACIBR1IAAAACXBIWXMAAA3XAAAN1wFCKJt4AAAAB3RJTUUH2QweEzgefyO2WwAAAMpJREFUSMfN 1dtWglAUhWFNTSKzPCSVpgLC5iTI+79cozX3A/x6xXe9/ss51mg0RGGAhXbvesz9F0H/NIYmfWDB lJr54Jma++CFevXBgnrzwZJ698HqA1oruN1BQYcp6Fqss6BtsFZBjSm4VthVQYkpaAqsUeAwBXWO 1QoyTEGVYpUFZYKVCmKssKA4Yz44Yc4Cd8R88IvlFuQHTEG2xzILLj/YRcE3piD9wlIFEaYg2WGJ gk8stiDeYj7YYOeBBmHEFxeFjzz2wfkDa4zKr4tIHfsAAAAASUVORK5CYII= " height="48" width="48" y="8" x="64"/>
+- <rect id="icon:32-32" height="32" width="32" y="24" x="176" fill="none"/>
+- <g id="g2949" fill-rule="nonzero" transform="translate(4e-4,0)">
+-  <rect id="rect4173" opacity="0.40206" style="color:#000000;" height="4.7068" width="22.218" y="50.72" x="180.89" fill="url(#linearGradient2954)"/>
+-  <path id="path5058" opacity="0.40206185" style="color:#000000;" d="m203.11,50.72,0,4.7065c2.3696,0.0089,5.7288-1.0545,5.7288-2.3536s-2.6444-2.3529-5.7288-2.3529z" fill="url(#radialGradient2956)"/>
+-  <path id="path5018" opacity="0.40206185" style="color:#000000;" d="m180.89,50.72,0,4.7065c-2.3696,0.0089-5.7288-1.0545-5.7288-2.3536s2.6444-2.3529,5.7288-2.3529z" fill="url(#radialGradient2958)"/>
+- </g>
+- <rect id="rect3818" stroke-linejoin="miter" style="color:#000000;stroke-dasharray:none;" fill-rule="evenodd" stroke-dashoffset="0" rx="0.71279" ry="0.72831" height="27" width="29" stroke="#8d8d8d" stroke-linecap="butt" stroke-miterlimit="4" y="26.5" x="177.5" stroke-width="1" fill="url(#linearGradient2927)"/>
+- <rect id="rect3820" style="color:#000000;" fill-rule="evenodd" rx="0.1376" ry="0.12701" height="4" width="26" y="28" x="179" fill="url(#linearGradient2924)"/>
+- <rect id="rect4962" stroke-linejoin="miter" style="color:#000000;stroke-dasharray:none;" stroke-opacity="0.47879" stroke-dashoffset="0" rx="0.25387" ry="0.22843" height="25" width="27" stroke="#FFF" stroke-linecap="butt" stroke-miterlimit="4" y="27.5" x="178.5" stroke-width="1" fill="none"/>
+- <g id="g2910">
+-  <rect id="icon:48-32" height="48" width="48" y="8" x="8" fill="none"/>
+-  <g id="g2893" fill-rule="nonzero" transform="translate(-0.8535352,0)">
+-   <rect id="rect4173-0" opacity="0.40206" style="color:#000000;" height="7.1072" width="33.55" y="48.027" x="16.078" fill="url(#linearGradient2904)"/>
+-   <path id="path5058-9" opacity="0.40206185" style="color:#000000;" d="m49.629,48.027v7.1068c3.5782,0.01338,8.6504-1.5923,8.6504-3.5538,0-1.9616-3.993-3.5529-8.6504-3.5529z" fill="url(#radialGradient2906)"/>
+-   <path id="path5018-6" opacity="0.40206185" style="color:#000000;" d="m16.078,48.027v7.1068c-3.5782,0.01338-8.6504-1.5923-8.6504-3.5538,0-1.9616,3.993-3.5529,8.6504-3.5529z" fill="url(#radialGradient2908)"/>
++
++<svg
++   xmlns:dc="http://purl.org/dc/elements/1.1/"
++   xmlns:cc="http://creativecommons.org/ns#"
++   xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
++   xmlns:svg="http://www.w3.org/2000/svg"
++   xmlns="http://www.w3.org/2000/svg"
++   xmlns:xlink="http://www.w3.org/1999/xlink"
++   xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd"
++   xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
++   id="svg2"
++   height="272"
++   width="632"
++   version="1.1"
++   sodipodi:docname="oic_winlogo.svg"
++   inkscape:version="0.92.3 (2405546, 2018-03-11)">
++  <sodipodi:namedview
++     pagecolor="#ffffff"
++     bordercolor="#666666"
++     borderopacity="1"
++     objecttolerance="10"
++     gridtolerance="10"
++     guidetolerance="10"
++     inkscape:pageopacity="0"
++     inkscape:pageshadow="2"
++     inkscape:window-width="1371"
++     inkscape:window-height="929"
++     id="namedview162"
++     showgrid="false"
++     inkscape:zoom="1"
++     inkscape:cx="64.43404"
++     inkscape:cy="143.40029"
++     inkscape:window-x="309"
++     inkscape:window-y="170"
++     inkscape:window-maximized="0"
++     inkscape:current-layer="svg2"
++     inkscape:measure-start="7,250"
++     inkscape:measure-end="0,-19" />
++  <metadata
++     id="metadata303">
++    <rdf:RDF>
++      <cc:Work
++         rdf:about="">
++        <dc:format>image/svg+xml</dc:format>
++        <dc:type
++           rdf:resource="http://purl.org/dc/dcmitype/StillImage" />
++      </cc:Work>
++    </rdf:RDF>
++  </metadata>
++  <defs
++     id="defs4">
++    <linearGradient
++       id="linearGradient3933">
++      <stop
++         id="stop3935"
++         stop-color="#000"
++         stop-opacity="0.302"
++         offset="0" />
++      <stop
++         id="stop3941"
++         stop-color="#000"
++         stop-opacity="0.2"
++         offset="0.88501" />
++      <stop
++         id="stop3937"
++         stop-color="#000"
++         stop-opacity="0"
++         offset="1" />
++    </linearGradient>
++    <filter
++       id="filter3391"
++       height="1.336"
++       width="1.1344"
++       color-interpolation-filters="sRGB"
++       y="-0.168"
++       x="-0.067199998">
++      <feGaussianBlur
++         id="feGaussianBlur3393"
++         stdDeviation="0.14" />
++    </filter>
++    <linearGradient
++       id="linearGradient3198">
++      <stop
++         id="stop3200"
++         stop-color="#FFF"
++         offset="0" />
++      <stop
++         id="stop3202"
++         stop-color="#FFF"
++         stop-opacity="0"
++         offset="1" />
++    </linearGradient>
++    <filter
++       id="filter3391-9"
++       height="1.336"
++       width="1.1344"
++       color-interpolation-filters="sRGB"
++       y="-0.168"
++       x="-0.067199998">
++      <feGaussianBlur
++         id="feGaussianBlur3393-0"
++         stdDeviation="0.14" />
++    </filter>
++    <linearGradient
++       id="linearGradient3052"
++       y2="25.5"
++       gradientUnits="userSpaceOnUse"
++       x2="20.5"
++       gradientTransform="translate(-8.0000004,15.967633)"
++       y1="27.5"
++       x1="16">
++      <stop
++         id="stop3375"
++         stop-color="#000"
++         offset="0" />
++      <stop
++         id="stop3377"
++         stop-color="#373737"
++         stop-opacity="0"
++         offset="1" />
++    </linearGradient>
++    <linearGradient
++       id="linearGradient3054"
++       y2="27"
++       gradientUnits="userSpaceOnUse"
++       x2="21.5"
++       gradientTransform="translate(-8.0000004,15.967633)"
++       y1="27"
++       x1="16">
++      <stop
++         id="stop3444"
++         stop-color="#000"
++         offset="0" />
++      <stop
++         id="stop3446"
++         stop-color="#000"
++         stop-opacity="0"
++         offset="1" />
++    </linearGradient>
++    <radialGradient
++       id="radialGradient3319"
++       gradientUnits="userSpaceOnUse"
++       cy="14.19"
++       cx="18"
++       gradientTransform="matrix(0.5171097,0,0,0.09372595,295.71991,44.846526)"
++       r="5.5055">
++      <stop
++         id="stop3454-5"
++         stop-color="#FFF"
++         offset="0" />
++      <stop
++         id="stop3456-4"
++         stop-color="#FFF"
++         stop-opacity="0"
++         offset="1" />
++    </radialGradient>
++    <linearGradient
++       id="linearGradient3324"
++       y2="18.312"
++       xlink:href="#linearGradient3198"
++       gradientUnits="userSpaceOnUse"
++       x2="23"
++       gradientTransform="matrix(0.5171097,0,0,0.509783,292.0317,35.706174)"
++       y1="18.312"
++       x1="17.605" />
++    <linearGradient
++       id="linearGradient3327"
++       y2="19"
++       xlink:href="#linearGradient3198"
++       gradientUnits="userSpaceOnUse"
++       x2="22"
++       gradientTransform="matrix(0.51465215,0,0,0.51427415,291.66575,36.071594)"
++       y1="25.27"
++       x1="30.376" />
++    <radialGradient
++       id="radialGradient3330"
++       gradientUnits="userSpaceOnUse"
++       cy="13.192"
++       cx="25.017"
++       gradientTransform="matrix(0.6409233,0,0,0.23260484,289.25876,43.172933)"
++       r="9.7513">
++      <stop
++         id="stop3173-2"
++         stop-color="#fd0000"
++         offset="0" />
++      <stop
++         id="stop3175-4"
++         stop-color="#6a0000"
++         offset="1" />
++    </radialGradient>
++    <linearGradient
++       id="linearGradient3332"
++       y2="7.1352"
++       gradientUnits="userSpaceOnUse"
++       x2="22.036"
++       gradientTransform="matrix(0.6409233,0,0,0.4699064,289.25876,40.562616)"
++       y1="15.984"
++       x1="27.217">
++      <stop
++         id="stop4404-2"
++         stop-color="#e80000"
++         offset="0" />
++      <stop
++         id="stop4406-1"
++         stop-color="#490000"
++         offset="1" />
++    </linearGradient>
++    <radialGradient
++       id="radialGradient3335"
++       gradientUnits="userSpaceOnUse"
++       cy="26.577"
++       cx="26.625"
++       gradientTransform="matrix(0.4905733,-0.1612076,0.0594676,0.1758752,290.71541,48.376273)"
++       r="12.5">
++      <stop
++         id="stop3191-6"
++         stop-color="#e40000"
++         offset="0" />
++      <stop
++         id="stop3193-5"
++         stop-color="#490000"
++         offset="1" />
++    </radialGradient>
++    <linearGradient
++       id="linearGradient3338"
++       y2="27"
++       gradientUnits="userSpaceOnUse"
++       x2="19"
++       gradientTransform="matrix(0.5171097,0,0,0.5097831,291.58937,36.045709)"
++       y1="33"
++       x1="29">
++      <stop
++         id="stop3222-8"
++         stop-color="#373737"
++         offset="0" />
++      <stop
++         id="stop3224-5"
++         stop-color="#FFF"
++         offset="1" />
++    </linearGradient>
++    <linearGradient
++       id="linearGradient3341"
++       y2="5.0354"
++       xlink:href="#linearGradient3198"
++       gradientUnits="userSpaceOnUse"
++       x2="17.799"
++       gradientTransform="matrix(0.7042341,0,0,0.4625263,287.80262,49.412231)"
++       y1="12.038"
++       x1="25.269" />
++    <linearGradient
++       id="linearGradient3344"
++       y2="9.277"
++       gradientUnits="userSpaceOnUse"
++       x2="21.44"
++       gradientTransform="matrix(0.6372376,0,0,0.5144393,289.34354,48.841188)"
++       y1="14.243"
++       x1="27.681">
++      <stop
++         id="stop3230-47"
++         stop-color="#373737"
++         offset="0" />
++      <stop
++         id="stop3232-9"
++         stop-color="#cfcfcf"
++         stop-opacity="0.67826086"
++         offset="1" />
++    </linearGradient>
++    <radialGradient
++       id="radialGradient3347"
++       gradientUnits="userSpaceOnUse"
++       cy="22.614"
++       cx="27.5"
++       gradientTransform="matrix(0.7955532,-0.039214,0.04965997,0.9791288,282.80915,27.21674)"
++       r="6.5">
++      <stop
++         id="stop3348-2"
++         stop-color="#737373"
++         offset="0" />
++      <stop
++         id="stop3350-2"
++         stop-color="#000"
++         stop-opacity="0"
++         offset="1" />
++    </radialGradient>
++    <radialGradient
++       id="radialGradient3350"
++       gradientUnits="userSpaceOnUse"
++       cy="33.188"
++       cx="37.375"
++       gradientTransform="matrix(0.2103491,0,0,0.05208649,295.79979,45.30668)"
++       r="14.625">
++      <stop
++         id="stop4335-63"
++         stop-color="#000"
++         offset="0" />
++      <stop
++         id="stop4337-0"
++         stop-color="#000"
++         stop-opacity="0"
++         offset="1" />
++    </radialGradient>
++    <radialGradient
++       id="radialGradient3115"
++       gradientUnits="userSpaceOnUse"
++       cy="14.19"
++       cx="18"
++       gradientTransform="matrix(1.0342194,0,0,0.1874519,175.43981,33.693031)"
++       r="5.5055">
++      <stop
++         id="stop3454-4"
++         stop-color="#FFF"
++         offset="0" />
++      <stop
++         id="stop3456-9"
++         stop-color="#FFF"
++         stop-opacity="0"
++         offset="1" />
++    </radialGradient>
++    <linearGradient
++       id="linearGradient3120"
++       y2="18.312"
++       xlink:href="#linearGradient3198"
++       gradientUnits="userSpaceOnUse"
++       x2="23"
++       gradientTransform="matrix(1.0342194,0,0,1.019566,168.0634,15.412329)"
++       y1="18.312"
++       x1="17.605" />
++    <linearGradient
++       id="linearGradient3123"
++       y2="19"
++       xlink:href="#linearGradient3198"
++       gradientUnits="userSpaceOnUse"
++       x2="22"
++       gradientTransform="matrix(1.0293043,0,0,1.0285483,167.3315,16.143168)"
++       y1="25.27"
++       x1="30.376" />
++    <radialGradient
++       id="radialGradient3126"
++       gradientUnits="userSpaceOnUse"
++       cy="13.192"
++       cx="25.017"
++       gradientTransform="matrix(1.2818465,0,0,0.46520969,162.51753,30.345846)"
++       r="9.7513">
++      <stop
++         id="stop3173-5"
++         stop-color="#fd0000"
++         offset="0" />
++      <stop
++         id="stop3175-8"
++         stop-color="#6a0000"
++         offset="1" />
++    </radialGradient>
++    <linearGradient
++       id="linearGradient3128"
++       y2="7.1352"
++       gradientUnits="userSpaceOnUse"
++       x2="22.036"
++       gradientTransform="matrix(1.2818465,0,0,0.9398128,162.51753,25.125212)"
++       y1="15.984"
++       x1="27.217">
++      <stop
++         id="stop4404-1"
++         stop-color="#e80000"
++         offset="0" />
++      <stop
++         id="stop4406-5"
++         stop-color="#490000"
++         offset="1" />
++    </linearGradient>
++    <radialGradient
++       id="radialGradient3132"
++       gradientUnits="userSpaceOnUse"
++       cy="26.577"
++       cx="26.625"
++       gradientTransform="matrix(0.9811466,-0.3224151,0.1189352,0.3517503,165.43081,40.752527)"
++       r="12.5">
++      <stop
++         id="stop3191-9"
++         stop-color="#e40000"
++         offset="0" />
++      <stop
++         id="stop3193-7"
++         stop-color="#490000"
++         offset="1" />
++    </radialGradient>
++    <linearGradient
++       id="linearGradient3135"
++       y2="27"
++       gradientUnits="userSpaceOnUse"
++       x2="19"
++       gradientTransform="matrix(1.0342194,0,0,1.0195661,167.17874,16.091399)"
++       y1="33"
++       x1="29">
++      <stop
++         id="stop3222-6"
++         stop-color="#373737"
++         offset="0" />
++      <stop
++         id="stop3224-3"
++         stop-color="#FFF"
++         offset="1" />
++    </linearGradient>
++    <linearGradient
++       id="linearGradient3138"
++       y2="5.0354"
++       xlink:href="#linearGradient3198"
++       gradientUnits="userSpaceOnUse"
++       x2="17.799"
++       gradientTransform="matrix(1.2818465,0,0,0.9398128,162.51753,42.162079)"
++       y1="12.038"
++       x1="25.269" />
++    <linearGradient
++       id="linearGradient3141"
++       y2="9.277"
++       gradientUnits="userSpaceOnUse"
++       x2="21.44"
++       gradientTransform="matrix(1.2744752,0,0,1.0288787,162.68707,41.182354)"
++       y1="14.243"
++       x1="27.681">
++      <stop
++         id="stop3230-4"
++         stop-color="#373737"
++         offset="0" />
++      <stop
++         id="stop3232-6"
++         stop-color="#cfcfcf"
++         stop-opacity="0.67826086"
++         offset="1" />
++    </linearGradient>
++    <radialGradient
++       id="radialGradient3144"
++       gradientUnits="userSpaceOnUse"
++       cy="22.614"
++       cx="27.5"
++       gradientTransform="matrix(1.5911065,-0.078428,0.09931994,1.9582576,149.61831,-1.566539)"
++       r="6.5">
++      <stop
++         id="stop3348-7"
++         stop-color="#737373"
++         offset="0" />
++      <stop
++         id="stop3350-0"
++         stop-color="#000"
++         stop-opacity="0"
++         offset="1" />
++    </radialGradient>
++    <radialGradient
++       id="radialGradient3148"
++       gradientUnits="userSpaceOnUse"
++       cy="33.188"
++       cx="37.375"
++       gradientTransform="matrix(0.4206982,0,0,0.10417298,175.59958,34.613341)"
++       r="14.625">
++      <stop
++         id="stop4335-6"
++         stop-color="#000"
++         offset="0" />
++      <stop
++         id="stop4337-5"
++         stop-color="#000"
++         stop-opacity="0"
++         offset="1" />
++    </radialGradient>
++    <radialGradient
++       id="radialGradient3926"
++       gradientUnits="userSpaceOnUse"
++       cy="14.19"
++       cx="18"
++       gradientTransform="matrix(1.551329,0,0,0.2811779,7.1597166,22.539516)"
++       r="5.5055">
++      <stop
++         id="stop3454"
++         stop-color="#FFF"
++         offset="0" />
++      <stop
++         id="stop3456"
++         stop-color="#FFF"
++         stop-opacity="0"
++         offset="1" />
++    </radialGradient>
++    <linearGradient
++       id="linearGradient3930"
++       y2="18.312"
++       xlink:href="#linearGradient3198"
++       gradientUnits="userSpaceOnUse"
++       x2="23"
++       gradientTransform="matrix(1.551329,0,0,1.5293489,-3.904902,-4.881536)"
++       y1="18.312"
++       x1="17.605" />
++    <linearGradient
++       id="linearGradient3934"
++       y2="19"
++       xlink:href="#linearGradient3198"
++       gradientUnits="userSpaceOnUse"
++       x2="22"
++       gradientTransform="matrix(1.5439563,0,0,1.5428223,-5.002754,-3.785278)"
++       y1="25.27"
++       x1="30.376" />
++    <radialGradient
++       id="radialGradient3937"
++       gradientUnits="userSpaceOnUse"
++       cy="13.192"
++       cx="25.017"
++       gradientTransform="matrix(1.9227697,0,0,0.69781448,-12.223704,17.518739)"
++       r="9.7513">
++      <stop
++         id="stop3173"
++         stop-color="#fd0000"
++         offset="0" />
++      <stop
++         id="stop3175"
++         stop-color="#6a0000"
++         offset="1" />
++    </radialGradient>
++    <linearGradient
++       id="linearGradient3939"
++       y2="7.1352"
++       gradientUnits="userSpaceOnUse"
++       x2="22.036"
++       gradientTransform="matrix(1.9227697,0,0,1.4097191,-12.223704,9.6877877)"
++       y1="15.984"
++       x1="27.217">
++      <stop
++         id="stop4404"
++         stop-color="#e80000"
++         offset="0" />
++      <stop
++         id="stop4406"
++         stop-color="#490000"
++         offset="1" />
++    </linearGradient>
++    <radialGradient
++       id="radialGradient3942"
++       gradientUnits="userSpaceOnUse"
++       cy="26.577"
++       cx="26.625"
++       gradientTransform="matrix(1.4717199,-0.4836227,0.1784028,0.5276254,-7.853782,33.128759)"
++       r="12.5">
++      <stop
++         id="stop3191"
++         stop-color="#e40000"
++         offset="0" />
++      <stop
++         id="stop3193"
++         stop-color="#490000"
++         offset="1" />
++    </radialGradient>
++    <linearGradient
++       id="linearGradient3945"
++       y2="27"
++       gradientUnits="userSpaceOnUse"
++       x2="19"
++       gradientTransform="matrix(1.551329,0,0,1.529349,-5.231894,-3.862931)"
++       y1="33"
++       x1="29">
++      <stop
++         id="stop3222"
++         stop-color="#373737"
++         offset="0" />
++      <stop
++         id="stop3224"
++         stop-color="#FFF"
++         offset="1" />
++    </linearGradient>
++    <linearGradient
++       id="linearGradient3948"
++       y2="5.0354"
++       xlink:href="#linearGradient3198"
++       gradientUnits="userSpaceOnUse"
++       x2="17.799"
++       gradientTransform="matrix(1.9227697,0,0,1.4097191,-12.223704,34.901493)"
++       y1="12.038"
++       x1="25.269" />
++    <linearGradient
++       id="linearGradient3951"
++       y2="9.277"
++       gradientUnits="userSpaceOnUse"
++       x2="21.44"
++       gradientTransform="matrix(1.9227697,0,0,1.4097191,-12.223704,34.922047)"
++       y1="19.122"
++       x1="29.455">
++      <stop
++         id="stop3230"
++         stop-color="#373737"
++         offset="0" />
++      <stop
++         id="stop3232"
++         stop-color="#373737"
++         stop-opacity="0"
++         offset="1" />
++    </linearGradient>
++    <radialGradient
++       id="radialGradient3955"
++       gradientUnits="userSpaceOnUse"
++       cy="22.614"
++       cx="27.5"
++       gradientTransform="matrix(2.3866597,-0.117642,0.1489799,2.9373862,-31.572536,-30.349836)"
++       r="6.5">
++      <stop
++         id="stop3348"
++         stop-color="#737373"
++         offset="0" />
++      <stop
++         id="stop3350"
++         stop-color="#000"
++         stop-opacity="0"
++         offset="1" />
++    </radialGradient>
++    <radialGradient
++       id="radialGradient3958"
++       xlink:href="#linearGradient3933"
++       gradientUnits="userSpaceOnUse"
++       cy="55.076"
++       cx="31.071"
++       gradientTransform="matrix(1.1299037,0.00293243,-0.00104388,0.40221964,-2.8919247,29.673628)"
++       r="8.5533" />
++    <radialGradient
++       id="radialGradient3961"
++       gradientUnits="userSpaceOnUse"
++       cy="33.188"
++       cx="37.375"
++       gradientTransform="matrix(0.6310473,0,0,0.15625948,7.3993769,23.919982)"
++       r="14.625">
++      <stop
++         id="stop4335"
++         stop-color="#000"
++         offset="0" />
++      <stop
++         id="stop4337"
++         stop-color="#000"
++         stop-opacity="0"
++         offset="1" />
++    </radialGradient>
++    <radialGradient
++       id="radialGradient3965"
++       xlink:href="#linearGradient3933"
++       gradientUnits="userSpaceOnUse"
++       cy="55.076"
++       cx="31.071"
++       gradientTransform="matrix(0.76667705,0.00198975,-7.0830713e-4,0.27291933,168.20209,38.465153)"
++       r="8.5533" />
++    <linearGradient
++       inkscape:collect="always"
++       xlink:href="#linearGradient3052"
++       id="linearGradient969"
++       gradientUnits="userSpaceOnUse"
++       gradientTransform="translate(-8.0000004,15.967633)"
++       x1="16"
++       y1="27.5"
++       x2="20.5"
++       y2="25.5" />
++    <linearGradient
++       inkscape:collect="always"
++       xlink:href="#linearGradient3054"
++       id="linearGradient971"
++       gradientUnits="userSpaceOnUse"
++       gradientTransform="translate(-8.0000004,15.967633)"
++       x1="16"
++       y1="27"
++       x2="21.5"
++       y2="27" />
++    <linearGradient
++       inkscape:collect="always"
++       xlink:href="#linearGradient3052"
++       id="linearGradient973"
++       gradientUnits="userSpaceOnUse"
++       gradientTransform="translate(-8.0000004,15.967633)"
++       x1="16"
++       y1="27.5"
++       x2="20.5"
++       y2="25.5" />
++    <linearGradient
++       inkscape:collect="always"
++       xlink:href="#linearGradient3054"
++       id="linearGradient975"
++       gradientUnits="userSpaceOnUse"
++       gradientTransform="translate(-8.0000004,15.967633)"
++       x1="16"
++       y1="27"
++       x2="21.5"
++       y2="27" />
++    <radialGradient
++       inkscape:collect="always"
++       xlink:href="#radialGradient3961"
++       id="radialGradient1176"
++       gradientUnits="userSpaceOnUse"
++       gradientTransform="matrix(0.6310473,0,0,0.15625948,7.3993769,23.919982)"
++       cx="37.375"
++       cy="33.188"
++       r="14.625" />
++    <radialGradient
++       inkscape:collect="always"
++       xlink:href="#linearGradient3933"
++       id="radialGradient1178"
++       gradientUnits="userSpaceOnUse"
++       gradientTransform="matrix(1.1299037,0.00293243,-0.00104388,0.40221964,-2.8919247,29.673628)"
++       cx="31.071"
++       cy="55.076"
++       r="8.5533" />
++    <radialGradient
++       inkscape:collect="always"
++       xlink:href="#radialGradient3955"
++       id="radialGradient1180"
++       gradientUnits="userSpaceOnUse"
++       gradientTransform="matrix(2.3866597,-0.117642,0.1489799,2.9373862,-31.572536,-30.349836)"
++       cx="27.5"
++       cy="22.614"
++       r="6.5" />
++    <linearGradient
++       inkscape:collect="always"
++       xlink:href="#linearGradient3951"
++       id="linearGradient1182"
++       gradientUnits="userSpaceOnUse"
++       gradientTransform="matrix(1.9227697,0,0,1.4097191,-12.223704,34.922047)"
++       x1="29.455"
++       y1="19.122"
++       x2="21.44"
++       y2="9.277" />
++    <linearGradient
++       inkscape:collect="always"
++       xlink:href="#linearGradient3198"
++       id="linearGradient1184"
++       gradientUnits="userSpaceOnUse"
++       gradientTransform="matrix(1.9227697,0,0,1.4097191,-12.223704,34.901493)"
++       x1="25.269"
++       y1="12.038"
++       x2="17.799"
++       y2="5.0354" />
++    <linearGradient
++       inkscape:collect="always"
++       xlink:href="#linearGradient3945"
++       id="linearGradient1186"
++       gradientUnits="userSpaceOnUse"
++       gradientTransform="matrix(1.551329,0,0,1.529349,-5.231894,-3.862931)"
++       x1="29"
++       y1="33"
++       x2="19"
++       y2="27" />
++    <radialGradient
++       inkscape:collect="always"
++       xlink:href="#radialGradient3942"
++       id="radialGradient1188"
++       gradientUnits="userSpaceOnUse"
++       gradientTransform="matrix(1.4717199,-0.4836227,0.1784028,0.5276254,-7.853782,33.128759)"
++       cx="26.625"
++       cy="26.577"
++       r="12.5" />
++    <radialGradient
++       inkscape:collect="always"
++       xlink:href="#radialGradient3937"
++       id="radialGradient1190"
++       gradientUnits="userSpaceOnUse"
++       gradientTransform="matrix(1.9227697,0,0,0.69781448,-12.223704,17.518739)"
++       cx="25.017"
++       cy="13.192"
++       r="9.7513" />
++    <linearGradient
++       inkscape:collect="always"
++       xlink:href="#linearGradient3939"
++       id="linearGradient1192"
++       gradientUnits="userSpaceOnUse"
++       gradientTransform="matrix(1.9227697,0,0,1.4097191,-12.223704,9.6877877)"
++       x1="27.217"
++       y1="15.984"
++       x2="22.036"
++       y2="7.1352" />
++    <linearGradient
++       inkscape:collect="always"
++       xlink:href="#linearGradient3198"
++       id="linearGradient1194"
++       gradientUnits="userSpaceOnUse"
++       gradientTransform="matrix(1.5439563,0,0,1.5428223,-5.002754,-3.785278)"
++       x1="30.376"
++       y1="25.27"
++       x2="22"
++       y2="19" />
++    <linearGradient
++       inkscape:collect="always"
++       xlink:href="#linearGradient3198"
++       id="linearGradient1196"
++       gradientUnits="userSpaceOnUse"
++       gradientTransform="matrix(1.551329,0,0,1.5293489,-3.904902,-4.881536)"
++       x1="17.605"
++       y1="18.312"
++       x2="23"
++       y2="18.312" />
++    <radialGradient
++       inkscape:collect="always"
++       xlink:href="#radialGradient3926"
++       id="radialGradient1198"
++       gradientUnits="userSpaceOnUse"
++       gradientTransform="matrix(1.551329,0,0,0.2811779,7.1597166,22.539516)"
++       cx="18"
++       cy="14.19"
++       r="5.5055" />
++    <linearGradient
++       inkscape:collect="always"
++       xlink:href="#linearGradient3052"
++       id="linearGradient1200"
++       gradientUnits="userSpaceOnUse"
++       gradientTransform="translate(-8.0000004,15.967633)"
++       x1="16"
++       y1="27.5"
++       x2="20.5"
++       y2="25.5" />
++    <linearGradient
++       inkscape:collect="always"
++       xlink:href="#linearGradient3054"
++       id="linearGradient1202"
++       gradientUnits="userSpaceOnUse"
++       gradientTransform="translate(-8.0000004,15.967633)"
++       x1="16"
++       y1="27"
++       x2="21.5"
++       y2="27" />
++  </defs>
++  <image
++     id="icon:48-8"
++     xlink:href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAMAAABg3Am1AAAAAXNSR0IArs4c6QAAAv1QTFRFdwAA SwAASQQAUAIAVwABUAIDXwAAawACZQMAbQEAdAABfgABZwcKggAAGxwaYAoMegQAiQACjAAAhAMA jQEAlAABjgIGlwAAmAAAjgMAngAAoAABoQAChggJbQ8PkAYIpAEArAABJCYktQAAaRUUuAAAuQAA sAMAuAAIsAMDwQAAwwAAKiwpxgIAzgAAzQAD0QAAxwQJ2QAB0gMAvQkMjxYW3wUFoxYUjR8iiCMm iiQizRQWqR4kxBgS4hEThS8t2xgXky0uljAwbjs65xserCwu2Scm4yYrtDQ05SglxDI2fEdFU1RS iEZJhUpKqEFDiE1Ng09Se1NRXF5bn01LeFhZzkRFjFhavUtLYmRhZWZkqFVS3EhHyU9SgGVk50pH kmJibW9smWNl1VNTq19ekmhmomRjcHJvjGtslGxvmnBuq2xriHZ40WRk2GNhknd2gIJ/tnV14Gxu p3x6lIGDhIaDrXx8hoiF03RzmIWHmoWCiIqHpYKDioyJy3t5i42KkoyLjI6Lk42MtoSEoIuIjpCN 5nh8j5GOmo6OoI2PkJKPqIyLlpGP2ICBkpSRzYSGmJOS2oODlZeUqJKPso+QlpiVxYuNmZiQmJqX 0oqL54aEmpuYz42MoZuam52ZnJ6bo52cnZ+c5YyMnqCdn6GeoKKfpqGgoqSh74+SqKOiu5+epKaj 7ZOUpaekvqGgp6mmxaGiqauoqqypyKSl1aGgrK6q3KGjra+s5aGfrrCtwauosLKusbOv7qOjt7Kx srSxs7WyubSz8aantbe0tri1t7q2ubu48q2su726vL67z7m2vb+84bW4yby8v8G+w8XC3cC+xcfE xsjF6r7B+Ly98769yMrHycvIyszJy87Kzc/LztDMz9HO0NLP0dPQ09XS1NbT1dfU1tjV3NfV2NrW 2dvX2tzZ293a3N7b3d/c3uDd4OLe4uTh5Obj5efk5+nm6Orn6evo6uzp6+7q7e/r7vDt7/Hu8PLv 8vTx8/Xy9Pfz9vj0+Pr3+fv4/P/72Xgt7AAAAAF0Uk5TAEDm2GYAAAABYktHRACIBR1IAAAACXBI WXMAAA3XAAAN1wFCKJt4AAAAB3RJTUUH2QsVCR0IF5SuWgAAAsRJREFUSMdjYBgIMHv21L729r6p s2cTpbxr4aYD5249fXrr3IFNC7uIUH/4/qv3X8Dg/av7hwnqmH3+07X9axcvXb52+dL1B25/O0/I WbNv//jz9+8/EPj798/PL9cJanj95dfvn9+/vX/96ikIPCCkYdKXL7+BGt69fHL/9u1bt24/IWjD ly9/fn9//+L+rWuXzgPBPcIavv358fH17Wvnz504duzosYsENMy+/uX776/vn146d+zIgT27d+8+ thu/jtlPv3wHWnDv9JH9WzdtXL9+/c4TBDR8/PL1O9CCI7s3rV29dOmSpcsv9RHwwoevnx+f7U7w 8w1Pza+cMHs2gZibvStgw4bmbAtBUXFRMTExEXmndXg1zC7h4T6zrTfXREtbV9/AwEBfWzWiBZ+O 2UHc5pd3TMwz1Dc2MrNzcfF0dwsrxqshlMPywpaZFWFFK45fuXqoLdlL0xW/DXGMrKc2NIcIS4rL SImLCPMKsNtPxuuJEkbGKetqAhkZGZlZ2DjYuQQEojvxhtJcRkbvdTUJrEDVnFzcvIIiInN68Aer MyNjVk2SHNBsXmDQSsl4bJ6EPzFNYGLlT0uz5BYWEZdRUFTX2NFBKLXmqLBzOZpKiisoqqpp6y7q 3kgwU2dYyQJNV1TV1jVwWDNlGRGlUqa/DdB4bQOj+L1lc4kqx5pSYr1srWNmTWvaR2TR11CZXddf WNVAfGFZvaCjo6echNJ1Unp5QdQkUsrjvtldrSQV4PXrF9eTpGHSwkl9pNURk0hzEQNDez2JGhqr aa2hnhQNs4GgvLS2kbhKEaj49ruvTxrrTzb6BCemE9Qze8/nH18/vr1foMSn41N+7PURQjra3397 9/rFk3tLIucfOXZk//3vBCuUta+/f3j36sntW/cevHj7+9NGwm6avvzErSev3r9/9fD60dlE+xsK BqTlAgDUYl8el7kojwAAAABJRU5ErkJggg== "
++     height="48"
++     width="48"
++     y="220"
++     x="328" />
++  <image
++     id="icon:48-4"
++     xlink:href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAwBAMAAAClLOS0AAAAAXNSR0IArs4c6QAAACpQTFRFAAB/ AAAAfwAAfwB/AH9/wMDAf39//wAAAP8A//8AAAD//wD/AP//////NG9NSgAAAAF0Uk5TAEDm2GYA AAABYktHRACIBR1IAAAACXBIWXMAAA3XAAAN1wFCKJt4AAAAB3RJTUUH2QscCScNP1/LJgAAANdJ REFUOMvNkzsOwyAMhj2xd+kBkEJOZG9IKBLeukSqOCndcpca0gkb9TH1G/n4BfID4HccC8k4zyiQ NjkeQiUVOLBTkxInExHrNBEtURtmIgqjuL0CSFq0ANaHFnGSqNSKxaPImTbfGITbFvJF2ENSYm2i GMIviN5bojMI2MLr8QATwYNgz+Z3wfnQxaKqe94vehpYjtdyZz0+Eim7MT4gj+/E1ii22s5mNH0n QDXprXDp/8RsOTkflI1qOdlNulwzGvtRkWU7k5Hoa6tb24+tTvHkVx/zBD4ahxXA9YrvAAAAAElF TkSuQmCC "
++     height="48"
++     width="48"
++     y="220"
++     x="384" />
++  <image
++     id="icon:32-8"
++     xlink:href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAMAAABEpIrGAAAAAXNSR0IArs4c6QAAAvdQTFRFvb68 SQAAVgAATAUFTQUFYAAAYwAAZAAAVwQEZgAAZwAAagAAbAAAcQAAeAAAfgAAggAAgQEBigAAiwAA lwAAmwAAnQEBoQAAowEBjwcHqQAAqgAAsgAAehAQtgAAlQoKnwgIwQAAeRQUpwoKzQAAmw4OxAMD mRER1QEBiRcXYSIimBQUlxUV3AYGrxUV2AoK3goK3QwMOjo61BERPT48eD4+fj4+szIyqTY2b0hI vzk5WVlYrkREi05OlVRUe15ejFpa2EhI0ExMqV5e0FZWj2hozVtblWtrkm1tlmxspGpqd3h1iHV1 0mNji3d3fHx8lXh4wG5uu3Jy1mtrgYOAgoN/goOCuHV10m9v229v2HBwhYeEmoKChoiElYSEvXp6 l4WF23NziIqFnYWFiYuGkomJi4uLs4GBm4iIjI2JjY6LnIqKt4ODloyMjY+LjY+Mj5CNj5CO7Xd3 kpCQkJGOk5CQkZGRlZGRkpKSkZONl5GRlpKSkpSRlJSUmJOTk5WQlZWVl5WVlZaUlpaTmZWVlpaW lpeVqJKSmJiYmZiYmZmZmpqamZuXm5ubs5WV1oyMo5ubyZGRnZ2do5ycnZ6cnp6en5+ftpmZn6Cc oKCgx5aWoKGezpaWoqKioqOfo6ShpKSgpKSkzZmZo6WipKWjpaWlpaejqaampqelp6enqKenzp2d 35mZqKioqamoyqKiq6ur1aCgqqyorK2qrq6ura+sr6+vr7CtsLCwsLKvs7OztLS0tra2t7e3uLi4 ubm5urq6vLy8vb29vr6+vr+9wMDAv8G/wMK/wsLCwsPCxMTExcXFxsbGx8nGycnIycnJysrKy8vL zc3N1MzMzc7Nzs7Oz8/P0tLS09PT1NTT1NTU1dXU1dXV19fX2NjY29vb3Nzc3d3d3d7d3t7e39/f 4ODf4OHg4eHg4eHh4uLi5OTk5eXl5ubm6Ojo6enp6urq6+rq6+vr7Ozs7e3t7u7u7+/v8PDw8fHx 8vLy9PT09fX19/f3+Pj4yPz4CQAAAAF0Uk5TAEDm2GYAAAABYktHRACIBR1IAAAACXBIWXMAAA3X AAAN1wFCKJt4AAAAB3RJTUUH2QsVCSMuhFww2gAAAYtJREFUOMtjYCAFTGqoKCuraJ2ES75s28UH nz7ev7CtDLv8tL1dK3fs37dlYce+aVgVtP768/Pb509fv//81oBVwdovv399e3n/1vUb95ZiVXDo y58fr25cPH36xPkd2OS3XPv2+/3dUwf37d51YM8WLApmPvz+4+WFfTs2rFy64fBULApqP376cLnd wzUgoWXSqVosCnpt09eH64hJKKiqa8d3YpH3E+xfE6ymoqFrYKjvlNyLqcCebdaiQHOXyCg3Kz2b GCwKfBg9pzswsbJzcnHzOmdgKmAoZtbqc+dg5eETEJLfWI7FkassWcy8ZPmFRcSlI3KWYwupRlMl TUlRKTlFx9V12KOz2s5CWUbRuGhiFa4EMTkuyDdxTvYE3ElqRW5paeoSfIkuJMw/FG+q3DmlaTv+ dNtWSCBh1+QTUFCSRUBBXiY+2d6t81KSZhSs68UhXX/24fNYEyPrtGjsKirvvbt+arZ399yXL/Ow m9B85dXrZy++/nnU04vLDZsXLF42f1MvSTkeAADgnlTqwm9mAAAAAElFTkSuQmCC "
++     height="32"
++     width="32"
++     y="236"
++     x="480" />
++  <image
++     id="icon:32-4"
++     xlink:href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgBAMAAACBVGfHAAAAAXNSR0IArs4c6QAAAC1QTFRFf38A AAAAfwAAAAB/fwB/AH9/wMDAf39//wAAAP8A//8AAAD//wD/AP//////Q4IZrgAAAAF0Uk5TAEDm 2GYAAAABYktHRACIBR1IAAAACXBIWXMAAA3XAAAN1wFCKJt4AAAAB3RJTUUH2QsVCzUCqZg9gAAA AJVJREFUKM+tkaESAyEMRM+h+wsrmvuuiuAYBnG4E6f4Us7xDQ2qS6ZT1XV5s4Rl2bbvqiaeg46h mcDZVdPNYJgcSCmuoHcCYRqUtoZp0M6gW44jU6wIQD7RyvPVWruEwHSAgDgQUG2+6BaIzQsA9h30 3DJPCPdR0CQvDQHZd+hKDfn/wH9UTfdjIYd1qHFxqGr9tYP0BoPkRWo1rTHhAAAAAElFTkSuQmCC "
++     height="32"
++     width="32"
++     y="236"
++     x="520" />
++  <image
++     id="icon:16-8"
++     xlink:href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAMAAAAoLQ9TAAAAAXNSR0IArs4c6QAAASBQTFRFyMjG agICggAAlgAAoAICvAEBkA0NsQYGvwMDtAgImhERnxoaYzIxmzAwgTg4jjs6rTg4ol5ek2Rkyl9d s21sloWBuXx8mIiEi42JjI6KkJGNlZGNkZKPmJGNn5CQkpSQmpSPlZaTzIeHmJaSl5iVnJeUmJmU nJmVmJqXmZqXmpqWmpuXoJqXn5uboaGeoqOgrqKipKWipqekpqikp6ilqKmmqamoqaunrK2qra6s rq6ur6+ssLCvsLGvsbKvsrKwsbOwsrOwtLWztbWztLaztre0uLm3ubq3vr+9xMXDxsbGxsfFx8fH y8vL0tLR0tLS0tPS1NTU2NjY2dnZ2drZ29vb4ODf4ODg4+Pi5ePj5OTk5ubm6Ojo7e3t7u7u9vb2 BMiXUQAAAAF0Uk5TAEDm2GYAAAABYktHRACIBR1IAAAACXBIWXMAAA3XAAAN1wFCKJt4AAAAB3RJ TUUH2QsVCScZWI1Q0QAAAIZJREFUGNNjYAADFSkpRQYkIGMVFGwjjyRgHerrE2iBJOAdH+7vZYvg u4ZEGsjpmjnDBdQFldhZOQVU4QJafGJs3Fy8ynABFx4hRiZmEUeEIdL8LBzCssgO0REVV2BAAZIS qHwGTTU0AVNjFK67iYa2oROCb+4c7ekRa6mPEHEzsnPQswczAaZ0D867PNMnAAAAAElFTkSuQmCC "
++     height="16"
++     width="16"
++     y="252"
++     x="584" />
++  <image
++     id="icon:16-4"
++     xlink:href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQBAMAAADt3eJSAAAAAXNSR0IArs4c6QAAADBQTFRFAAAA fwAAAH8Af38AAAB/fwB/AH9/wMDAf39//wAAAP8A//8AAAD//wD/AP//////HPn1FAAAAAF0Uk5T AEDm2GYAAAABYktHRACIBR1IAAAACXBIWXMAAA3XAAAN1wFCKJt4AAAAB3RJTUUH2QsVCy4SHRnm fgAAAEZJREFUCNdjYGBg6OhgAAOO8vIGNMZ/KKP9e0cFmNHYKCiBxhCUhDA4BCdCFDM0QgSAQg3o DPYCqEB7BczkeojJHB0dQBEA7MAUcDV+I9sAAAAASUVORK5CYII= "
++     height="16"
++     width="16"
++     y="252"
++     x="608" />
++  <g
++     id="g3985"
++     transform="translate(264,212)">
++    <path
++       id="path4331"
++       d="m 40.214,29.106 a 9.2291,2.2853 0 0 1 -18.458,0 9.2291,2.2853 0 1 1 18.458,0 z"
++       style="opacity:0.07000002;fill:url(#radialGradient3961)"
++       inkscape:connector-curvature="0" />
++    <path
++       id="path3420"
++       d="m 42.261,52 a 10.426,3.4403 0 0 1 -20.852,0 10.426,3.4403 0 1 1 20.852,0 z"
++       style="fill:url(#radialGradient3958)"
++       inkscape:connector-curvature="0" />
++    <path
++       id="path3159"
++       d="m 39.757,12.195 c -0.77566,-1.5293 -14.738,-1.5293 -15.513,0 0,2.294 -2.327,9.1761 -2.327,15.293 0,6.1174 7.7566,9.9408 10.084,9.9408 2.327,0 10.084,-3.8234 10.084,-9.9408 0,-6.1174 -2.327,-12.999 -2.327,-15.293 z"
++       style="fill:url(#radialGradient3955);fill-rule:evenodd"
++       inkscape:connector-curvature="0" />
++    <path
++       id="path2385"
++       style="fill:none;stroke:#919191;stroke-width:1.01098025;stroke-linecap:round;stroke-linejoin:round;stroke-miterlimit:0;stroke-dasharray:none"
++       d="m 39.757,12.216 a 7.7566,1.5499 0 0 1 -15.513,0 7.7566,1.5499 0 1 1 15.513,0 z"
++       stroke-miterlimit="0"
++       inkscape:connector-curvature="0" />
++    <path
++       id="path3157"
++       style="fill:url(#linearGradient3951);stroke:#888a85;stroke-width:1.01098025;stroke-linecap:round;stroke-linejoin:round;stroke-miterlimit:0;stroke-dasharray:none"
++       d="m 40.532,50.429 a 8.5325,3.0793722 0 0 1 -17.065,0 8.5325,3.0793722 0 1 1 17.065,0 z"
++       stroke-miterlimit="0"
++       inkscape:connector-curvature="0" />
++    <path
++       id="path3236"
++       style="fill:none;stroke:url(#linearGradient3948);stroke-width:1.01098025;stroke-linecap:round;stroke-linejoin:round;stroke-miterlimit:0;stroke-dasharray:none"
++       d="m 39.5,50.408 a 7.5,1.9084 0 0 1 -15,0 7.5,1.9084 0 1 1 15,0 z"
++       stroke-miterlimit="0"
++       inkscape:connector-curvature="0" />
++    <path
++       id="path3163"
++       d="m 28.122,35.9 c 1.5513,1.5293 3.1027,3.8234 3.1027,12.235 0,1.5293 0.20982,2.294 0.77566,2.294 0.56585,0 0.77566,-0.76467 0.77566,-2.294 0,-8.4114 1.5513,-10.705 3.1027,-12.235"
++       style="fill:url(#linearGradient3945);fill-rule:evenodd;stroke:#888a85;stroke-width:1px;stroke-linecap:round;stroke-linejoin:miter"
++       inkscape:connector-curvature="0" />
++    <path
++       id="path3179"
++       d="m 22,25 c 0,9 7.673,12.429 10,12.429 C 34.327,37.429 42,34 42,25"
++       style="fill:url(#radialGradient3942);fill-rule:evenodd"
++       inkscape:connector-curvature="0" />
++    <path
++       id="path5788"
++       style="fill:url(#radialGradient3937);stroke:url(#linearGradient3939);stroke-width:1.01098025;stroke-linecap:round;stroke-linejoin:round;stroke-miterlimit:0;stroke-dasharray:none"
++       d="m 41.5,25.195 a 9.5,2.294 0 0 1 -19,0 9.5,2.294 0 1 1 19,0 z"
++       stroke-miterlimit="0"
++       inkscape:connector-curvature="0" />
++    <path
++       id="path3196"
++       d="m 23,25.5 c -1.5,6.5 6.5,11 9,11 2.5,0 11,-4.5 9,-12 -0.5,-4 -1,-6 -2,-9.5"
++       style="fill:none;stroke:url(#linearGradient3934);stroke-width:1px;stroke-linecap:round;stroke-linejoin:miter"
++       inkscape:connector-curvature="0" />
++    <path
++       id="path3266"
++       d="M 26.346,15 H 31 c 0,0 -2.327,9.1761 -2.327,12.999 0,2.294 1.5513,3.8234 0.77566,4.588 -0.77566,0.76468 -4.654,-2.2183 -4.654,-6.1174 0,-1.5293 0.77566,-6.1174 1.5513,-11.47 z"
++       style="fill:url(#linearGradient3930);fill-rule:evenodd"
++       inkscape:connector-curvature="0" />
++    <path
++       id="path3358"
++       d="M 39.5,13.5 C 39,14 36.038,14.55 31.757,14.55 27.475,14.55 25,14 24.5,13.5"
++       stroke-miterlimit="0"
++       inkscape:connector-curvature="0"
++       style="fill:none;stroke:#ffffff;stroke-width:1.01098013;stroke-linecap:round;stroke-linejoin:round;stroke-miterlimit:0" />
++    <path
++       id="path3450"
++       d="m 41,24.5 c 0,0.85555 -3.5,2 -9.019,2.0499 -5.519,0.05 -8.981,-1.194 -8.981,-2.05"
++       stroke-miterlimit="0"
++       style="fill:none;stroke:url(#radialGradient3926);stroke-width:1.01098013;stroke-linecap:round;stroke-linejoin:round;stroke-miterlimit:0"
++       inkscape:connector-curvature="0" />
++    <path
++       id="path3395"
++       d="m 30,38 c 0,0 0.5,1 2,0.95884 1.5,-0.041 2,-0.959 2,-0.959"
++       inkscape:connector-curvature="0"
++       style="opacity:0.35;fill:none;stroke:#000000;stroke-width:1px;stroke-linecap:round;stroke-linejoin:round" />
++    <path
++       id="path3363"
++       d="m 8,43.468 2.5,-1 2.4688,0.125 -4.9687,0.875 z"
++       transform="matrix(1.551329,0,0,1.5293489,19.589369,-16.477177)"
++       style="fill:url(#linearGradient969);fill-rule:evenodd;stroke:url(#linearGradient971);stroke-width:0.64922434px;stroke-linecap:round;stroke-linejoin:round;filter:url(#filter3391)"
++       inkscape:connector-curvature="0" />
++    <path
++       id="path3354"
++       d="m 39.757,12.195 c -0.77566,-2.294 -14.738,-2.294 -15.513,0 0,2.294 -2.327,9.1761 -2.327,15.293 0,6.1174 7.7566,9.9408 10.084,9.9408 2.327,0 10.084,-3.8234 10.084,-9.9408 0,-6.1174 -2.327,-12.999 -2.327,-15.293 z"
++       inkscape:connector-curvature="0"
++       style="fill:none;stroke:#919191;stroke-width:1px;stroke-linecap:round;stroke-linejoin:miter" />
++  </g>
++  <rect
++     id="icon:48-32"
++     height="48"
++     width="48"
++     y="220"
++     x="272"
++     style="fill:none" />
++  <rect
++     id="icon:256-32"
++     height="256"
++     width="256"
++     y="8"
++     x="8"
++     style="fill:none" />
++  <g
++     id="g3967"
++     transform="translate(264,212)">
++    <path
++       id="path4331-5"
++       d="m 197.48,38.071 a 6.1527,1.5235 0 0 1 -12.305,0 6.1527,1.5235 0 1 1 12.305,0 z"
++       style="opacity:0.07000002;fill:url(#radialGradient3148)"
++       inkscape:connector-curvature="0" />
++    <path
++       id="path3159-0"
++       d="m 197.17,26.797 c -0.51711,-1.0196 -9.8251,-1.0196 -10.342,0 0,1.5293 -1.5513,6.1174 -1.5513,10.196 0,4.0783 5.1711,6.6272 6.7224,6.6272 1.5513,0 6.7224,-2.5489 6.7224,-6.6272 0,-4.0783 -1.5513,-8.6663 -1.5513,-10.196 z"
++       style="fill:url(#radialGradient3144);fill-rule:evenodd"
++       inkscape:connector-curvature="0" />
++    <path
++       id="path3963"
++       d="m 198.84,53.614 a 7.0742,2.3344 0 0 1 -14.148,0 7.0742,2.3344 0 1 1 14.148,0 z"
++       style="fill:url(#radialGradient3965)"
++       inkscape:connector-curvature="0" />
++    <path
++       id="path3157-8"
++       style="fill:url(#linearGradient3141);stroke:#888a85;stroke-width:1.04329979;stroke-linecap:round;stroke-linejoin:round;stroke-miterlimit:0;stroke-dasharray:none"
++       d="m 197.48,52.5 a 5.4785,1.9784361 0 0 1 -10.957,0 5.4785,1.9784361 0 1 1 10.957,0 z"
++       stroke-miterlimit="0"
++       inkscape:connector-curvature="0" />
++    <path
++       id="path3236-7"
++       style="fill:none;stroke:url(#linearGradient3138);stroke-width:1;stroke-linecap:round;stroke-linejoin:round;stroke-miterlimit:0;stroke-dasharray:none"
++       d="m 196.5,52.5 a 4.5,1.2723 0 1 1 -9,0 4.5,1.2723 0 1 1 9,0 z"
++       stroke-miterlimit="0"
++       inkscape:connector-curvature="0" />
++    <path
++       id="path3163-6"
++       d="m 189.41,42.6 c 1.0342,1.0196 2.0684,2.5489 2.0684,8.1565 0,1.0196 0.13988,1.5293 0.51711,1.5293 0.37723,0 0.51711,-0.50978 0.51711,-1.5293 0,-5.6076 1.0342,-7.137 2.0684,-8.1565"
++       style="fill:url(#linearGradient3135);fill-rule:evenodd;stroke:#888a85;stroke-width:1;stroke-linecap:round;stroke-linejoin:miter"
++       inkscape:connector-curvature="0" />
++    <path
++       id="path3179-3"
++       d="m 185,35.5 c 0,6 5.4487,8.1197 7,8.1197 1.5513,0 7,-2.1197 7,-8.1197"
++       style="fill:url(#radialGradient3132);fill-rule:evenodd"
++       inkscape:connector-curvature="0" />
++    <path
++       id="path5788-5"
++       style="fill:url(#radialGradient3126);stroke:url(#linearGradient3128);stroke-width:0.67398685;stroke-linecap:round;stroke-linejoin:round;stroke-miterlimit:0;stroke-dasharray:none"
++       d="m 198.33,35.463 a 6.3335,1.5293483 0 0 1 -12.667,0 6.3335,1.5293483 0 1 1 12.667,0 z"
++       stroke-miterlimit="0"
++       inkscape:connector-curvature="0" />
++    <path
++       id="path10032"
++       d="m 196.59,28.813 -10.5,6.9062 c -0.47185,2.1071 0.57612,3.8839 1.9688,5.1562 0.69977,0.63931 1.4778,1.1545 2.1875,1.5 0.70965,0.3455 1.3655,0.53125 1.75,0.53125 0.38459,0 1.0458,-0.20765 1.7812,-0.5625 0.73541,-0.35485 1.5613,-0.85244 2.2812,-1.5312 1.4399,-1.3576 2.4993,-3.3228 1.8438,-5.7812 -0.001,-0.01036 -0.001,-0.02089 0,-0.03125 -0.32628,-2.6102 -0.67143,-3.938 -1.3125,-6.1875 z"
++       style="fill:none;stroke:url(#linearGradient3123);stroke-width:1;stroke-linecap:round;stroke-linejoin:miter"
++       inkscape:connector-curvature="0" />
++    <path
++       id="path3266-0"
++       d="m 188.23,28.667 h 3.1026 c 0,0 -1.5513,6.1174 -1.5513,8.6663 0,1.5293 1.0342,2.5489 0.51711,3.0587 -0.51711,0.50978 -3.1026,-1.4789 -3.1026,-4.0783 0,-1.0196 0.51711,-4.0783 1.0342,-7.6467 z"
++       style="fill:url(#linearGradient3120);fill-rule:evenodd"
++       inkscape:connector-curvature="0" />
++    <path
++       id="path2385-8"
++       style="fill:none;stroke:#919191;stroke-width:0.97392541;stroke-linecap:round;stroke-linejoin:round;stroke-miterlimit:0;stroke-dasharray:none"
++       d="m 197.18,26.727 a 5.1841,1.2399 0 1 1 -7.9e-4,-0.02154"
++       stroke-miterlimit="0"
++       inkscape:connector-curvature="0" />
++    <path
++       id="path3358-0"
++       d="m 197,27.965 c -0.33333,0.33333 -2.3078,0.69994 -5.1622,0.69994 -2.8544,0 -4.5044,-0.3666 -4.8378,-0.69994"
++       stroke-miterlimit="0"
++       inkscape:connector-curvature="0"
++       style="fill:none;stroke:#ffffff;stroke-width:0.67398679;stroke-linecap:round;stroke-linejoin:round;stroke-miterlimit:0" />
++    <path
++       id="path3450-4"
++       d="m 198,35 c 0,0.57036 -2.3333,1.3333 -6.0127,1.3666 -3.68,0.033 -5.99,-0.797 -5.99,-1.367"
++       stroke-miterlimit="0"
++       style="fill:none;stroke:url(#radialGradient3115);stroke-width:0.67398679;stroke-linecap:round;stroke-linejoin:round;stroke-miterlimit:0"
++       inkscape:connector-curvature="0" />
++    <path
++       id="path3395-1"
++       d="m 190.67,44 c 0,0 0.33333,0.66667 1.3333,0.63923 1,-0.02744 1.3333,-0.63923 1.3333,-0.63923"
++       inkscape:connector-curvature="0"
++       style="opacity:0.35;fill:none;stroke:#000000;stroke-width:0.66666669px;stroke-linecap:round;stroke-linejoin:round" />
++    <path
++       id="path3363-1"
++       d="m 8,43.468 2.5,-1 2.4688,0.125 -4.9687,0.875 z"
++       transform="matrix(1.0342194,0,0,1.019566,183.72625,7.681901)"
++       style="fill:url(#linearGradient973);fill-rule:evenodd;stroke:url(#linearGradient975);stroke-width:0.64922434px;stroke-linecap:round;stroke-linejoin:round;filter:url(#filter3391-9)"
++       inkscape:connector-curvature="0" />
++    <path
++       id="path3354-3"
++       d="m 197.17,26.797 c -0.6711,-1.7968 -9.6711,-1.7968 -10.342,0 0,1.5293 -1.8289,6.1249 -1.8289,10.203 0,4.0783 5.4487,6.6197 7,6.6197 1.5513,0 7,-2.5414 7,-6.6197 0,-4.0783 -1.8289,-8.6738 -1.8289,-10.203 z"
++       inkscape:connector-curvature="0"
++       style="fill:none;stroke:#919191;stroke-width:1;stroke-linecap:round;stroke-linejoin:miter" />
++  </g>
++  <rect
++     id="icon:32-32"
++     height="32"
++     width="32"
++     y="236"
++     x="440"
++     style="fill:none" />
++  <g
++     id="g3353"
++     transform="translate(264,212)">
++    <path
++       id="path4331-0"
++       d="m 306.74,47.035 a 3.0764,0.76176 0 0 1 -6.1527,0 3.0764,0.76176 0 1 1 6.1527,0 z"
++       style="opacity:0.07000002;fill:url(#radialGradient3350)"
++       inkscape:connector-curvature="0" />
++    <path
++       id="path3159-3"
++       d="m 306.59,41.398 c -0.25856,-0.50978 -4.9125,-0.50978 -5.1711,0 0,0.76468 -0.77566,3.0587 -0.77566,5.0978 0,2.0391 2.5856,3.3136 3.3612,3.3136 0.77566,0 3.3612,-1.2745 3.3612,-3.3136 0,-2.0391 -0.77566,-4.3332 -0.77566,-5.0978 z"
++       style="fill:url(#radialGradient3347);fill-rule:evenodd"
++       inkscape:connector-curvature="0" />
++    <path
++       id="path3157-4"
++       style="fill:url(#linearGradient3344);stroke:#888a85;stroke-width:0.75;stroke-linecap:round;stroke-linejoin:round;stroke-miterlimit:0;stroke-dasharray:none"
++       d="m 307.5,54.5 a 3.5,1 0 1 1 -7,0 3.5,1 0 1 1 7,0 z"
++       stroke-miterlimit="0"
++       inkscape:connector-curvature="0" />
++    <path
++       id="path3236-6"
++       style="fill:none;stroke:url(#linearGradient3341);stroke-width:0.51998168;stroke-linecap:round;stroke-linejoin:round;stroke-miterlimit:0;stroke-dasharray:none"
++       d="m 306.47,54.5 a 2.4723,0.62614 0 1 1 -4.9445,0 2.4723,0.62614 0 1 1 4.9445,0 z"
++       stroke-miterlimit="0"
++       inkscape:connector-curvature="0" />
++    <path
++       id="path3163-60"
++       d="m 302.71,49.3 c 0.51,0.51 1.29,1.396 1.29,4.2 0,0.50978 -0.18862,1 0,1 0.18862,0 0,-0.49022 0,-1 0,-2.8038 0.77566,-3.6902 1.2928,-4.2"
++       style="fill:url(#linearGradient3338);fill-rule:evenodd;stroke:#888a85;stroke-width:1;stroke-linecap:round;stroke-linejoin:miter"
++       inkscape:connector-curvature="0" />
++    <path
++       id="path3179-2"
++       d="m 300.67,45.667 c 0,3 2.5577,4.1432 3.3333,4.1432 0.77566,0 3.3333,-1.1432 3.3333,-4.1432"
++       style="fill:url(#radialGradient3335);fill-rule:evenodd"
++       inkscape:connector-curvature="0" />
++    <path
++       id="path5788-58"
++       style="fill:url(#radialGradient3330);stroke:url(#linearGradient3332);stroke-width:0.33699343;stroke-linecap:round;stroke-linejoin:round;stroke-miterlimit:0;stroke-dasharray:none"
++       d="m 307.17,45.732 a 3.1667,0.76467 0 0 1 -6.3333,0 3.1667,0.76467 0 1 1 6.3333,0 z"
++       stroke-miterlimit="0"
++       inkscape:connector-curvature="0" />
++    <path
++       id="path10032-9"
++       d="m 306.33,42.359 -5.3125,3.4844 c -0.24,1.0703 0.29739,1.9831 1,2.625 0.35297,0.32247 0.73566,0.57566 1.0938,0.75 0.3581,0.17434 0.68682,0.26562 0.89063,0.26562 0.20383,0 0.53517,-0.08657 0.90625,-0.26562 0.37108,-0.17905 0.77734,-0.45434 1.1406,-0.79688 0.72658,-0.68506 1.2693,-1.6777 0.9375,-2.9219 -0.16485,-1.3189 -0.32971,-1.9963 -0.65625,-3.1406 z"
++       style="fill:none;stroke:url(#linearGradient3327);stroke-width:0.5;stroke-linecap:round;stroke-linejoin:miter"
++       inkscape:connector-curvature="0" />
++    <path
++       id="path3266-5"
++       d="m 302.12,42.333 h 1.5513 c 0,0 -0.77567,3.0587 -0.77567,4.3332 0,0.76468 0.51711,1.2745 0.25856,1.5293 -0.25856,0.25489 -1.5513,-0.73944 -1.5513,-2.0391 0,-0.50978 0.25855,-2.0391 0.51711,-3.8234 z"
++       style="fill:url(#linearGradient3324);fill-rule:evenodd"
++       inkscape:connector-curvature="0" />
++    <path
++       id="path2385-0"
++       style="fill:none;stroke:#919191;stroke-width:0.75;stroke-linecap:round;stroke-linejoin:round;stroke-miterlimit:0;stroke-dasharray:none"
++       d="m 306.5,41.363 a 2.5,0.86345 0 1 1 -3.8e-4,-0.01501"
++       stroke-miterlimit="0"
++       inkscape:connector-curvature="0" />
++    <path
++       id="path3358-6"
++       d="m 306.5,42.608 c -0.16667,0.16667 -1.1539,0.56872 -2.5811,0.56872 -1.4272,0 -2.2835,-0.46455 -2.4501,-0.63122"
++       stroke-miterlimit="0"
++       inkscape:connector-curvature="0"
++       style="fill:none;stroke:#ffffff;stroke-width:1;stroke-linecap:round;stroke-linejoin:round;stroke-miterlimit:0;stroke-opacity:0.49803922" />
++    <path
++       id="path3450-0"
++       d="m 307,45.5 c 0,0.28518 -1.1667,0.66667 -3.0063,0.6833 -1.84,0.017 -2.99,-0.398 -2.99,-0.683"
++       stroke-miterlimit="0"
++       style="fill:none;stroke:url(#radialGradient3319);stroke-width:0.3369934;stroke-linecap:round;stroke-linejoin:round;stroke-miterlimit:0"
++       inkscape:connector-curvature="0" />
++    <path
++       id="path3354-8"
++       d="m 306.5,41.5 c 0.14844,-1.4062 -5.2188,-1.2578 -5,0 0,0.76467 -1,2.9609 -1,5 0,2.0391 2.7243,3.3098 3.5,3.3098 0.77566,0 3.5,-1.2707 3.5,-3.3098 0,-2.0391 -1,-4.2353 -1,-5 z"
++       inkscape:connector-curvature="0"
++       style="fill:none;stroke:#888a85;stroke-width:0.75;stroke-linecap:round;stroke-linejoin:miter" />
++  </g>
++  <rect
++     id="icon:16-32"
++     height="16"
++     width="16"
++     y="252"
++     x="560"
++     style="fill:none" />
++  <g
++     transform="matrix(5.33,0,0,5.33,-34.10997,-38.496799)"
++     id="g1174">
++    <path
++       inkscape:connector-curvature="0"
++       style="opacity:0.07000002;fill:url(#radialGradient1176)"
++       d="m 40.214,29.106 a 9.2291,2.2853 0 0 1 -18.458,0 9.2291,2.2853 0 1 1 18.458,0 z"
++       id="path1142" />
++    <path
++       inkscape:connector-curvature="0"
++       style="fill:url(#radialGradient1178)"
++       d="m 42.261,52 a 10.426,3.4403 0 0 1 -20.852,0 10.426,3.4403 0 1 1 20.852,0 z"
++       id="path1144" />
++    <path
++       inkscape:connector-curvature="0"
++       style="fill:url(#radialGradient1180);fill-rule:evenodd"
++       d="m 39.757,12.195 c -0.77566,-1.5293 -14.738,-1.5293 -15.513,0 0,2.294 -2.327,9.1761 -2.327,15.293 0,6.1174 7.7566,9.9408 10.084,9.9408 2.327,0 10.084,-3.8234 10.084,-9.9408 0,-6.1174 -2.327,-12.999 -2.327,-15.293 z"
++       id="path1146" />
++    <path
++       inkscape:connector-curvature="0"
++       stroke-miterlimit="0"
++       d="m 39.757,12.216 a 7.7566,1.5499 0 0 1 -15.513,0 7.7566,1.5499 0 1 1 15.513,0 z"
++       style="fill:none;stroke:#919191;stroke-width:1.01098025;stroke-linecap:round;stroke-linejoin:round;stroke-miterlimit:0;stroke-dasharray:none"
++       id="path1148" />
++    <path
++       inkscape:connector-curvature="0"
++       stroke-miterlimit="0"
++       d="m 40.532,50.429 a 8.5325,3.0793722 0 0 1 -17.065,0 8.5325,3.0793722 0 1 1 17.065,0 z"
++       style="fill:url(#linearGradient1182);stroke:#888a85;stroke-width:1.01098025;stroke-linecap:round;stroke-linejoin:round;stroke-miterlimit:0;stroke-dasharray:none"
++       id="path1150" />
++    <path
++       inkscape:connector-curvature="0"
++       stroke-miterlimit="0"
++       d="m 39.5,50.408 a 7.5,1.9084 0 0 1 -15,0 7.5,1.9084 0 1 1 15,0 z"
++       style="fill:none;stroke:url(#linearGradient1184);stroke-width:1.01098025;stroke-linecap:round;stroke-linejoin:round;stroke-miterlimit:0;stroke-dasharray:none"
++       id="path1152" />
++    <path
++       inkscape:connector-curvature="0"
++       style="fill:url(#linearGradient1186);fill-rule:evenodd;stroke:#888a85;stroke-width:1px;stroke-linecap:round;stroke-linejoin:miter"
++       d="m 28.122,35.9 c 1.5513,1.5293 3.1027,3.8234 3.1027,12.235 0,1.5293 0.20982,2.294 0.77566,2.294 0.56585,0 0.77566,-0.76467 0.77566,-2.294 0,-8.4114 1.5513,-10.705 3.1027,-12.235"
++       id="path1154" />
++    <path
++       inkscape:connector-curvature="0"
++       style="fill:url(#radialGradient1188);fill-rule:evenodd"
++       d="m 22,25 c 0,9 7.673,12.429 10,12.429 C 34.327,37.429 42,34 42,25"
++       id="path1156" />
++    <path
++       inkscape:connector-curvature="0"
++       stroke-miterlimit="0"
++       d="m 41.5,25.195 a 9.5,2.294 0 0 1 -19,0 9.5,2.294 0 1 1 19,0 z"
++       style="fill:url(#radialGradient1190);stroke:url(#linearGradient1192);stroke-width:1.01098025;stroke-linecap:round;stroke-linejoin:round;stroke-miterlimit:0;stroke-dasharray:none"
++       id="path1158" />
++    <path
++       inkscape:connector-curvature="0"
++       style="fill:none;stroke:url(#linearGradient1194);stroke-width:1px;stroke-linecap:round;stroke-linejoin:miter"
++       d="m 23,25.5 c -1.5,6.5 6.5,11 9,11 2.5,0 11,-4.5 9,-12 -0.5,-4 -1,-6 -2,-9.5"
++       id="path1160" />
++    <path
++       inkscape:connector-curvature="0"
++       style="fill:url(#linearGradient1196);fill-rule:evenodd"
++       d="M 26.346,15 H 31 c 0,0 -2.327,9.1761 -2.327,12.999 0,2.294 1.5513,3.8234 0.77566,4.588 -0.77566,0.76468 -4.654,-2.2183 -4.654,-6.1174 0,-1.5293 0.77566,-6.1174 1.5513,-11.47 z"
++       id="path1162" />
++    <path
++       style="fill:none;stroke:#ffffff;stroke-width:1.01098013;stroke-linecap:round;stroke-linejoin:round;stroke-miterlimit:0"
++       inkscape:connector-curvature="0"
++       stroke-miterlimit="0"
++       d="M 39.5,13.5 C 39,14 36.038,14.55 31.757,14.55 27.475,14.55 25,14 24.5,13.5"
++       id="path1164" />
++    <path
++       inkscape:connector-curvature="0"
++       style="fill:none;stroke:url(#radialGradient1198);stroke-width:1.01098013;stroke-linecap:round;stroke-linejoin:round;stroke-miterlimit:0"
++       stroke-miterlimit="0"
++       d="m 41,24.5 c 0,0.85555 -3.5,2 -9.019,2.0499 -5.519,0.05 -8.981,-1.194 -8.981,-2.05"
++       id="path1166" />
++    <path
++       style="opacity:0.35;fill:none;stroke:#000000;stroke-width:1px;stroke-linecap:round;stroke-linejoin:round"
++       inkscape:connector-curvature="0"
++       d="m 30,38 c 0,0 0.5,1 2,0.95884 1.5,-0.041 2,-0.959 2,-0.959"
++       id="path1168" />
++    <path
++       inkscape:connector-curvature="0"
++       style="fill:url(#linearGradient1200);fill-rule:evenodd;stroke:url(#linearGradient1202);stroke-width:0.64922434px;stroke-linecap:round;stroke-linejoin:round;filter:url(#filter3391)"
++       transform="matrix(1.551329,0,0,1.5293489,19.589369,-16.477177)"
++       d="m 8,43.468 2.5,-1 2.4688,0.125 -4.9687,0.875 z"
++       id="path1170" />
++    <path
++       style="fill:none;stroke:#919191;stroke-width:1px;stroke-linecap:round;stroke-linejoin:miter"
++       inkscape:connector-curvature="0"
++       d="m 39.757,12.195 c -0.77566,-2.294 -14.738,-2.294 -15.513,0 0,2.294 -2.327,9.1761 -2.327,15.293 0,6.1174 7.7566,9.9408 10.084,9.9408 2.327,0 10.084,-3.8234 10.084,-9.9408 0,-6.1174 -2.327,-12.999 -2.327,-15.293 z"
++       id="path1172" />
+   </g>
+-  <rect id="rect3818-3" stroke-linejoin="miter" style="color:#000000;stroke-dasharray:none;" fill-rule="evenodd" stroke-dashoffset="0" rx="1.1062" ry="1.1062" height="41.007" width="45.004" stroke="#8d8d8d" stroke-linecap="butt" stroke-miterlimit="4" y="11.496" x="9.498" stroke-width="1" fill="url(#linearGradient2871)"/>
+-  <rect id="rect3820-8" style="color:#000000;" fill-rule="evenodd" rx="0.22227" ry="0.22227" height="7" width="42" y="13" x="11" fill="url(#linearGradient2868)"/>
+-  <rect id="rect4962-5" stroke-linejoin="miter" style="color:#000000;stroke-dasharray:none;" stroke-opacity="0.47879" stroke-dashoffset="0" rx="0.40407" ry="0.35616" height="38.978" width="42.974" stroke="#FFF" stroke-linecap="butt" stroke-miterlimit="4" y="12.507" x="10.513" stroke-width="1" fill="none"/>
+- </g>
+ </svg>
+diff --git a/loader/wine.inf.in b/loader/wine.inf.in
+index 1b752459174..a76044802bc 100644
+--- a/loader/wine.inf.in
++++ b/loader/wine.inf.in
+@@ -416,7 +416,6 @@ HKLM,%CurrentVersionNT%\AeDebug,"Debugger",2,"winedbg --auto %ld %ld"
+ HKLM,%CurrentVersionNT%\AeDebug,"Auto",2,"1"
+ HKCU,Software\Wine\Debug,"RelayExclude",2,"ntdll.RtlEnterCriticalSection;ntdll.RtlTryEnterCriticalSection;ntdll.RtlLeaveCriticalSection;kernel32.48;kernel32.49;kernel32.94;kernel32.95;kernel32.96;kernel32.97;kernel32.98;kernel32.TlsGetValue;kernel32.TlsSetValue;kernel32.FlsGetValue;kernel32.FlsSetValue;kernel32.SetLastError"
+ HKCU,Software\Wine\Debug,"RelayFromExclude",2,"winex11.drv;winemac.drv;user32;gdi32;advapi32;kernel32"
+-HKCU,Software\Wine\WineDbg,"ShowCrashDialog",0x00010003,0x00000000
+ 
+ [DirectX]
+ HKLM,Software\Microsoft\DirectX,"Version",,"4.09.00.0904"
+diff --git a/programs/wineboot/wineboot.c b/programs/wineboot/wineboot.c
+index 4510d06c514..1e2a7b7b4c4 100644
+--- a/programs/wineboot/wineboot.c
++++ b/programs/wineboot/wineboot.c
+@@ -1458,6 +1458,64 @@ static BOOL start_services_process(void)
+     return TRUE;
+ }
+ 
++static void set_wait_dialog_text( HWND hwnd, HWND text, const WCHAR *string )
++{
++    RECT win_rect, old_rect, new_rect;
++    HDC hdc = GetDC( text );
++
++    GetClientRect( text, &old_rect );
++    new_rect = old_rect;
++    SelectObject( hdc, (HFONT)SendMessageW( text, WM_GETFONT, 0, 0 ));
++    DrawTextW( hdc, string, -1, &new_rect, DT_CALCRECT | DT_EDITCONTROL | DT_WORDBREAK | DT_NOPREFIX );
++    ReleaseDC( text, hdc );
++    if (new_rect.bottom > old_rect.bottom)
++    {
++        GetWindowRect( hwnd, &win_rect );
++        win_rect.bottom += new_rect.bottom - old_rect.bottom;
++        SetWindowPos( hwnd, 0, 0, 0, win_rect.right - win_rect.left, win_rect.bottom - win_rect.top,
++                      SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOZORDER );
++        SetWindowPos( text, 0, 0, 0, new_rect.right, new_rect.bottom,
++                      SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOZORDER );
++    }
++    SendMessageW( text, WM_SETTEXT, 0, (LPARAM)string );
++}
++
++static INT_PTR CALLBACK wait_dlgproc( HWND hwnd, UINT msg, WPARAM wp, LPARAM lp )
++{
++    switch (msg)
++    {
++    case WM_INITDIALOG:
++        {
++            DWORD len, icon_size;
++            RECT rect;
++            WCHAR *buffer, text[1024];
++            const WCHAR *name = (WCHAR *)lp;
++            HICON icon;
++
++            GetClientRect( GetDlgItem( hwnd, IDC_WAITICON ), &rect );
++            icon_size = min( rect.right, rect.bottom );
++            icon = LoadImageW( 0, (LPCWSTR)IDI_WINLOGO, IMAGE_ICON, icon_size, icon_size, LR_SHARED );
++            SendDlgItemMessageW( hwnd, IDC_WAITICON, STM_SETICON, (WPARAM)icon, 0 );
++            SendDlgItemMessageW( hwnd, IDC_WAITTEXT, WM_GETTEXT, 1024, (LPARAM)text );
++            len = lstrlenW(text) + lstrlenW(name) + 1;
++            buffer = malloc( len * sizeof(WCHAR) );
++            swprintf( buffer, len, text, name );
++            set_wait_dialog_text( hwnd, GetDlgItem( hwnd, IDC_WAITTEXT ), buffer );
++            free( buffer );
++        }
++        break;
++    }
++    return 0;
++}
++
++static HWND show_wait_window(void)
++{
++    HWND hwnd = CreateDialogParamW( GetModuleHandleW(0), MAKEINTRESOURCEW(IDD_WAITDLG), 0,
++                                    wait_dlgproc, (LPARAM)prettyprint_configdir() );
++    ShowWindow( hwnd, SW_SHOWNORMAL );
++    return hwnd;
++}
++
+ static HANDLE start_rundll32( const WCHAR *inf_path, const WCHAR *install, WORD machine )
+ {
+     WCHAR app[MAX_PATH + ARRAY_SIZE(L"\\rundll32.exe" )];
+@@ -1605,6 +1663,7 @@ static void update_wineprefix( BOOL force )
+ 
+         if ((process = start_rundll32( inf_path, L"PreInstall", IMAGE_FILE_MACHINE_TARGET_HOST )))
+         {
++            HWND hwnd = show_wait_window();
+             for (;;)
+             {
+                 if (process)
+@@ -1625,6 +1684,7 @@ static void update_wineprefix( BOOL force )
+                     process = start_rundll32( inf_path, L"Wow64Install", machines[count].Machine );
+                 count++;
+             }
++            DestroyWindow( hwnd );
+         }
+         install_root_pnp_devices();
+         update_user_profile();
+
+
+diff --git a/dlls/kernelbase/debug.c b/dlls/kernelbase/debug.c
+index a143cdfdaa7..d3f22435f55 100644
+--- a/dlls/kernelbase/debug.c
++++ b/dlls/kernelbase/debug.c
+@@ -649,7 +649,7 @@ static BOOL start_debugger( EXCEPTION_POINTERS *epointers, HANDLE event )
+     startup.cb = sizeof(startup);
+     startup.dwFlags = STARTF_USESHOWWINDOW;
+     startup.wShowWindow = SW_SHOWNORMAL;
+-    ret = CreateProcessW( NULL, cmdline, NULL, NULL, TRUE, CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW, env, NULL, &startup, &info );
++    ret = CreateProcessW( NULL, cmdline, NULL, NULL, TRUE, CREATE_UNICODE_ENVIRONMENT, env, NULL, &startup, &info );
+     FreeEnvironmentStringsW( env );
+ 
+     if (ret)
+
+     
+diff --git a/dlls/advapi32/advapi.c b/dlls/advapi32/advapi.c
+index 127cec57252..2284e92b263 100644
+--- a/dlls/advapi32/advapi.c
++++ b/dlls/advapi32/advapi.c
+@@ -44,15 +44,14 @@ WINE_DEFAULT_DEBUG_CHANNEL(advapi);
+  */
+ BOOL WINAPI GetUserNameA( LPSTR name, LPDWORD size )
+ {
+-    static const char steamuserA[] = {'s','t','e','a','m','u','s','e','r',0};
+-    if(*size < ARRAY_SIZE(steamuserA)){
+-        SetLastError( ERROR_INSUFFICIENT_BUFFER );
+-        *size = ARRAY_SIZE(steamuserA);
+-        return FALSE;
+-    }
+-    memcpy(name, steamuserA, sizeof(steamuserA));
+-    *size = ARRAY_SIZE(steamuserA);
+-    return TRUE;
++    DWORD len = GetEnvironmentVariableA( "WINEUSERNAME", name, *size );
++    BOOL ret;
++
++    if (!len) return FALSE;
++    if ((ret = (len < *size))) len++;
++    else SetLastError( ERROR_INSUFFICIENT_BUFFER );
++    *size = len;
++    return ret;
+ }
+ 
+ /******************************************************************************
+@@ -60,15 +59,14 @@ BOOL WINAPI GetUserNameA( LPSTR name, LPDWORD size )
+  */
+ BOOL WINAPI GetUserNameW( LPWSTR name, LPDWORD size )
+ {
+-    static const WCHAR steamuserW[] = {'s','t','e','a','m','u','s','e','r',0};
+-    if(*size < ARRAY_SIZE(steamuserW)){
+-        SetLastError( ERROR_INSUFFICIENT_BUFFER );
+-        *size = ARRAY_SIZE(steamuserW);
+-        return FALSE;
+-    }
+-    memcpy(name, steamuserW, sizeof(steamuserW));
+-    *size = ARRAY_SIZE(steamuserW);
+-    return TRUE;
++    DWORD len = GetEnvironmentVariableW( L"WINEUSERNAME", name, *size );
++    BOOL ret;
++
++    if (!len) return FALSE;
++    if ((ret = (len < *size))) len++;
++    else SetLastError( ERROR_INSUFFICIENT_BUFFER );
++    *size = len;
++    return ret;
+ }
+ 
+ /******************************************************************************
