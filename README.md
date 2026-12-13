@@ -52,6 +52,20 @@ Aligned with GE-Proton-10-34 modifications [Glorious Eggroll proton](https://git
 
 I keep these Wine sources as-it-is as a reference.
 
+
+### wine-red-rose-base-11-ge-proton
+
+Aligned with GE-Proton-11.0-18 modifications [Glorious Eggroll proton](https://github.com/GloriousEggroll/proton-ge-custom) from 2026 with following specifications
+
+- Changes taken from [Glorious Eggroll proton](https://github.com/GloriousEggroll/proton-ge-custom) version GE-Proton-11-18 were applied
+- [Steam dependancies](https://github.com/irtkll/wine-proton-patch/raw/main/还原部分wine功能.patch) were removed
+- [Kron4ek's patch to neuteur Proton](https://raw.githubusercontent.com/Kron4ek/Wine-Builds/refs/heads/master/fix-proton-compilation-and-version-output.patch) was applied
+- [Josh' theme patch](https://raw.githubusercontent.com/Frogging-Family/wine-tkg-git/refs/heads/master/wine-tkg-git/wine-tkg-patches/misc/josh-flat-theme/josh-flat-theme.patch) was applied
+- Applied personal changes for Red Rose.
+
+I keep these Wine sources as-it-is as a reference.
+
+
 ### wine-red-rose-base-11-dw-proton
 
 Aligned with DW-Proton-11-18 modifications [Dawn Winery proton](https://dawn.wine/dawn-winery/wine-dwproton)
