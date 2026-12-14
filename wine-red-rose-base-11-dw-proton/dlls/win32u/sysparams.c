@@ -1165,7 +1165,7 @@ static const char* driver_vendor_to_version( UINT16 vendor )
     switch (vendor)
     {
     case 0x8086: /* Intel */    return "35.0.999.9999";
-    case 0x1002: /* AMD */      return "560.81";
+    case 0x1002: /* AMD */      return "35.0.99999.9999";
     case 0x10de: /* Nvidia */   return "35.0.99.9999";
     default:                    return "35.0.99.9999";
     }
@@ -1422,7 +1422,7 @@ const char *gpu_device_name( UINT16 vendor, UINT16 device, const char *default_n
     case MAKELONG(0x1002, 0x69af): return "Radeon Pro Vega 20";
     case MAKELONG(0x1002, 0x15dd): return "AMD Radeon(TM) Vega 10 Mobile Graphics";
     case MAKELONG(0x1002, 0x66af): return "Radeon RX Vega 20";
-    case MAKELONG(0x1002, 0x731f): return "Radeon RX 5700 / 5700 XT";
+    case MAKELONG(0x1002, 0x731f): return "Radeon RX 5600M";
     case MAKELONG(0x1002, 0x7340): return "Radeon RX 5500M";
     case MAKELONG(0x1002, 0x73bf): return "Radeon RX 6800/6800 XT / 6900 XT";
     case MAKELONG(0x1002, 0x7480): return "AMD Radeon RX 7600 XT";
