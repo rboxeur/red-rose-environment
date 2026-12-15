@@ -204,6 +204,17 @@ tar xf oss4v2--ubuntu-18.04-amd64.tar.xz -C /
 wget -O /usr/include/linux/ntsync.h https://raw.githubusercontent.com/zen-kernel/zen-kernel/refs/heads/6.13/main/include/uapi/linux/ntsync.h
 wget -O /usr/include/linux/userfaultfd.h https://raw.githubusercontent.com/zen-kernel/zen-kernel/refs/heads/6.13/main/include/uapi/linux/userfaultfd.h
 
+apt install libdav1d-dev libopenh264-dev libfdk-aac-dev -y
+
+cd
+wget http://techer.pascal.free.fr/download/ffmpeg-8.1-git-custom.tar.xz
+tar xf ffmpeg-8.1-git-custom.tar.xz
+cd ffmpeg-8.1-git-custom
+
+./configure --prefix=/usr --libdir=/usr/lib/x86_64-linux-gnu --enable-optimizations --enable-autodetect --enable-gpl --enable-nonfree --enable-version3 --enable-vulkan --enable-lzma --enable-bzlib --enable-libdav1d --enable-bsfs --enable-demuxers --enable-decoders --enable-encoders --enable-network --enable-protocol=https --enable-pixelutils --cc=gcc-11  --enable-libfdk-aac-dlopen --enable-vulkan-static --enable-openssl --disable-decoder=vvc --enable-libopenh264 --enable-libopenh264-dlopen
+
+make -j9 && make install
+
 }
 
 install_buildenv
