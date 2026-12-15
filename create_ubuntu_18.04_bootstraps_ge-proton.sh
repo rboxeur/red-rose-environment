@@ -206,19 +206,36 @@ tar xf oss4v2--ubuntu-18.04-amd64.tar.xz -C /
 wget -O /usr/include/linux/ntsync.h https://raw.githubusercontent.com/zen-kernel/zen-kernel/refs/heads/6.13/main/include/uapi/linux/ntsync.h
 wget -O /usr/include/linux/userfaultfd.h https://raw.githubusercontent.com/zen-kernel/zen-kernel/refs/heads/6.13/main/include/uapi/linux/userfaultfd.h
 
-apt install libdav1d-dev libopenh264-dev libfdk-aac-dev -y
+#apt install libdav1d-dev libopenh264-dev libfdk-aac-dev -y
+
+cd /opt/builds
+git clone --recursive https://github.com/videolan/dav1d.git
+cd dav1d/
+git checkout b546257f770768b2c88258c533da38b91a06f737
+meson setup build  -Denable_tools=false  -Denable_tests=false -Ddefault_library=static --prefix=/opt/extra_tools --libdir=/opt/extra_tools/lib
+meson compile -C build/
+meson install -C build/
+
+cd /opt/builds
+wget https://github.com/openssl/openssl/releases/download/openssl-4.1.1/openssl-4.1.1.tar.gz
+tar xf openssl-4.1.1.tar.gz 
+cd openssl-4.1.1
+./config --prefix=/opt/extra_tools --libdir=/opt/extra_tools/lib no-shared
+make -j\$(nproc) &&make install
+
 
 cd /opt/builds
 wget http://techer.pascal.free.fr/download/ffmpeg-8.1-git-custom.tar.xz
 tar xf ffmpeg-8.1-git-custom.tar.xz
 cd ffmpeg-8.1-git-custom
-wget -qO- http://techer.pascal.free.fr/download/0001-avutil-hwcontext_vulkan-fix-build-with-Vulkan-Header.patch | patch --RtNp1
+wget -qO- http://techer.pascal.free.fr/download/0001-avutil-hwcontext_vulkan-fix-build-with-Vulkan-Header.patch | patch -RtNp1
 
-./configure --prefix=/usr --libdir=/usr/lib/x86_64-linux-gnu --pkgconfigdir=/usr/share/pkgconfig --enable-optimizations \
+PKG_CONFIG_PATH=/opt/extra_tools/lib/pkgconfig/ PKG_CONFIG_LIBDIR=/opt/extra_tools/lib/pkgconfig/ \
+	./configure --prefix=/usr --libdir=/usr/lib/x86_64-linux-gnu --pkgconfigdir=/usr/share/pkgconfig --enable-optimizations \
 	--enable-autodetect --enable-gpl --enable-nonfree --enable-version3 --enable-vulkan --enable-lzma --enable-bzlib \
 	--enable-libdav1d --enable-bsfs --enable-demuxers --enable-decoders --enable-encoders --enable-network \
 	--enable-protocol=https --enable-pixelutils --cc=gcc-11 --enable-vulkan-static \
-	--enable-openssl --disable-decoder=vvc 
+	--enable-openssl --disable-decoder=vvc --extra-cflags=-static
 
 make -j\$(nproc) && make install
 
