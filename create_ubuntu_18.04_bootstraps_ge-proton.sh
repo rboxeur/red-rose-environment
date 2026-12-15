@@ -101,7 +101,7 @@ function install_buildenv() {
 
 	apt build-dep ffmpeg -y
 	apt install -y libpipewire-0.3-dev libvulkan-dev libpcap-dev libxcomposite-dev libwayland-dev gcc-11 g++-11 flex bison
-	apt-get install libavcodec-dev libavformat-dev libavutil-dev -y
+	apt-get install libavcodec-dev libavformat-dev libavutil-dev libswscale-dev -y
 	apt-get install libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libgstreamer-plugins-good1.0-dev -y
 	apt-get install libcapi20-dev libpcsclite-dev libusb-1.0-0-dev samba-dev -y
 	apt install libcups2-dev libcupsfilters-dev -y
@@ -211,7 +211,6 @@ install_buildenv
 EOF
 
 	chmod +x "${MAINDIR}"/prepare_chroot.sh
-	cp "${MAINDIR}"/prepare_chroot.sh "${CHROOT_X32}"/opt
 	mv "${MAINDIR}"/prepare_chroot.sh "${CHROOT_X64}"/opt
 }
 
@@ -223,6 +222,6 @@ create_build_scripts
 
 prepare_chroot 
 
-#rm "${CHROOT_X64}"/opt/prepare_chroot.sh
+rm "${CHROOT_X64}"/opt/prepare_chroot.sh
 
 echo "Done"
