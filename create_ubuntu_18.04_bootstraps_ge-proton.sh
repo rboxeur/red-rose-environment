@@ -144,7 +144,9 @@ libgpg_error_version=1.51;
 libgcrypt_version=1.10.3;
 libxkbcommon_version=1.13.1;
 
-cd
+mkdir -pv /opt/builds
+
+cd /opt/builds
 
 wget -O libxkbcommon.tar.gz https://github.com/xkbcommon/libxkbcommon/archive/refs/tags/xkbcommon-\${libxkbcommon_version}.tar.gz
 wget -O wayland.tar.xz https://gitlab.freedesktop.org/wayland/wayland/-/releases/\${wayland_version}/downloads/wayland-\${wayland_version}.tar.xz
@@ -160,38 +162,38 @@ tar xf libpcap.tar.gz
 tar xf libgpg-error.tar.bz2
 tar xf libgcrypt.tar.bz2
 
-cd
+cd /opt/builds
 cd wayland-\${wayland_version}
 meson setup build --prefix=/usr/ --libdir=/usr/lib/x86_64-linux-gnu/  -Ddocumentation=false
 meson compile -C build
 meson install -C build
 
-cd
+cd /opt/builds
 cd wayland-protocols-\${wayland_protocols_version}
 meson setup build --prefix=/usr/ --libdir=/usr/lib/x86_64-linux-gnu/
 meson compile -C build
 meson install -C build
 
-cd
+cd /opt/builds
 cd libxkbcommon-xkbcommon-\${libxkbcommon_version}
 meson setup build -Denable-docs=false
 meson compile -C build
 meson install -C build
 
-cd 
+cd /opt/builds
 cd libpcap-\${libpcap_version}/
 ./configure --prefix=/usr --libdir=/usr/lib/x86_64-linux-gnu/ && make -j\$(nproc) && make -j\$(nproc) install
 
-cd
+cd /opt/builds
 cd libgpg-error-\${libgpg_error_version}
 ./configure --prefix=/usr --libdir=/usr/lib/x86_64-linux-gnu/ && make -j\$(nproc) && make -j\$(nproc) install
 
-cd
+cd /opt/builds
 cd libgcrypt-\${libgcrypt_version}
 export PKG_CONFIG_PATH=/usr/lib/x86_64-linux-gnu:\${PKG_CONFIG_PATH}
 ./configure --prefix=/usr --libdir=/usr/lib/x86_64-linux-gnu/ && make -j\$(nproc) && make -j\$(nproc) install
 
-cd
+cd /opt/builds
 wget http://techer.pascal.free.fr/download/libvosk-ubuntu-18.04-amd64.tar.xz
 tar xf libvosk-ubuntu-18.04-amd64.tar.xz -C /
 
@@ -206,14 +208,31 @@ wget -O /usr/include/linux/userfaultfd.h https://raw.githubusercontent.com/zen-k
 
 apt install libdav1d-dev libopenh264-dev libfdk-aac-dev -y
 
-cd
+cd /opt/builds
 wget http://techer.pascal.free.fr/download/ffmpeg-8.1-git-custom.tar.xz
 tar xf ffmpeg-8.1-git-custom.tar.xz
 cd ffmpeg-8.1-git-custom
 
-./configure --prefix=/usr --libdir=/usr/lib/x86_64-linux-gnu --pkgconfigdir=/usr/share/pkgconfig --enable-optimizations --enable-autodetect --enable-gpl --enable-nonfree --enable-version3 --enable-vulkan --enable-lzma --enable-bzlib --enable-libdav1d --enable-bsfs --enable-demuxers --enable-decoders --enable-encoders --enable-network --enable-protocol=https --enable-pixelutils --cc=gcc-11  --enable-libfdk-aac-dlopen --enable-vulkan-static --enable-openssl --disable-decoder=vvc --enable-libopenh264 --enable-libopenh264-dlopen
+./configure --prefix=/usr --libdir=/usr/lib/x86_64-linux-gnu --pkgconfigdir=/usr/share/pkgconfig --enable-optimizations \
+	--enable-autodetect --enable-gpl --enable-nonfree --enable-version3 --enable-vulkan --enable-lzma --enable-bzlib \
+	--enable-libdav1d --enable-bsfs --enable-demuxers --enable-decoders --enable-encoders --enable-network \
+	--enable-protocol=https --enable-pixelutils --cc=gcc-11  --enable-libfdk-aac-dlopen --enable-vulkan-static \
+	--enable-openssl --disable-decoder=vvc --enable-libopenh264 --enable-libopenh264-dlopen
 
 make -j\$(nproc) && make install
+
+cd  /opt/builds
+
+apt install -y mesa-opencl-icd cmake git -y
+apt install ocl-icd-libopencl1 ocl-icd-opencl-dev clinfo -y
+
+git clone --recursive https://github.com/KhronosGroup/OpenXR-SDK.git
+cd OpenXR-SDK/
+git checkout 24a1f2b92d212501a2b1b8d30ffd53abf55fcfa8
+cmake .  -DHAVE_FILESYSTEM_WITHOUT_LIB=0
+make -j\$(nproc) && make install
+
+rm -rf /opt/builds
 
 }
 
