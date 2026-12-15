@@ -101,7 +101,7 @@ function install_buildenv() {
 
 	apt build-dep ffmpeg -y
 	apt install -y libpipewire-0.3-dev libvulkan-dev libpcap-dev libxcomposite-dev libwayland-dev gcc-11 g++-11 flex bison
-	apt-get install libavcodec-dev libavformat-dev libavutil-dev libswscale-dev -y
+#	apt-get install libavcodec-dev libavformat-dev libavutil-dev libswscale-dev -y
 	apt-get install libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libgstreamer-plugins-good1.0-dev -y
 	apt-get install libcapi20-dev libpcsclite-dev libusb-1.0-0-dev samba-dev -y
 	apt install libcups2-dev libcupsfilters-dev -y
@@ -211,9 +211,9 @@ wget http://techer.pascal.free.fr/download/ffmpeg-8.1-git-custom.tar.xz
 tar xf ffmpeg-8.1-git-custom.tar.xz
 cd ffmpeg-8.1-git-custom
 
-./configure --prefix=/usr --libdir=/usr/lib/x86_64-linux-gnu --enable-optimizations --enable-autodetect --enable-gpl --enable-nonfree --enable-version3 --enable-vulkan --enable-lzma --enable-bzlib --enable-libdav1d --enable-bsfs --enable-demuxers --enable-decoders --enable-encoders --enable-network --enable-protocol=https --enable-pixelutils --cc=gcc-11  --enable-libfdk-aac-dlopen --enable-vulkan-static --enable-openssl --disable-decoder=vvc --enable-libopenh264 --enable-libopenh264-dlopen
+./configure --prefix=/usr --libdir=/usr/lib/x86_64-linux-gnu --pkgconfigdir=/usr/share/pkgconfig --enable-optimizations --enable-autodetect --enable-gpl --enable-nonfree --enable-version3 --enable-vulkan --enable-lzma --enable-bzlib --enable-libdav1d --enable-bsfs --enable-demuxers --enable-decoders --enable-encoders --enable-network --enable-protocol=https --enable-pixelutils --cc=gcc-11  --enable-libfdk-aac-dlopen --enable-vulkan-static --enable-openssl --disable-decoder=vvc --enable-libopenh264 --enable-libopenh264-dlopen
 
-make -j9 && make install
+make -j\$(nproc) && make install
 
 }
 
