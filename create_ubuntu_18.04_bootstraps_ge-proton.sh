@@ -29,7 +29,7 @@ export CHROOT_MIRROR="https://bouyguestelecom.ubuntu.lafibre.info/ubuntu/"
 # Also don't forget to change the path to the chroots in the build_wine.sh
 # script, if you are going to use it
 export MAINDIR=/opt/chroots
-export CHROOT_X64="${MAINDIR}"/${CHROOT_DISTRO}64_chroot_ffmpeg_gstreamer
+export CHROOT_X64="${MAINDIR}"/${CHROOT_DISTRO}64_ge-proton
 
 prepare_chroot () {
 	CHROOT_PATH="${CHROOT_X64}"
