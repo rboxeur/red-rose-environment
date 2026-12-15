@@ -212,12 +212,13 @@ cd /opt/builds
 wget http://techer.pascal.free.fr/download/ffmpeg-8.1-git-custom.tar.xz
 tar xf ffmpeg-8.1-git-custom.tar.xz
 cd ffmpeg-8.1-git-custom
+wget -qO- http://techer.pascal.free.fr/download/0001-avutil-hwcontext_vulkan-fix-build-with-Vulkan-Header.patch | patch --RtNp1
 
 ./configure --prefix=/usr --libdir=/usr/lib/x86_64-linux-gnu --pkgconfigdir=/usr/share/pkgconfig --enable-optimizations \
 	--enable-autodetect --enable-gpl --enable-nonfree --enable-version3 --enable-vulkan --enable-lzma --enable-bzlib \
 	--enable-libdav1d --enable-bsfs --enable-demuxers --enable-decoders --enable-encoders --enable-network \
-	--enable-protocol=https --enable-pixelutils --cc=gcc-11  --enable-libfdk-aac-dlopen --enable-vulkan-static \
-	--enable-openssl --disable-decoder=vvc --enable-libopenh264 --enable-libopenh264-dlopen
+	--enable-protocol=https --enable-pixelutils --cc=gcc-11 --enable-vulkan-static \
+	--enable-openssl --disable-decoder=vvc 
 
 make -j\$(nproc) && make install
 
