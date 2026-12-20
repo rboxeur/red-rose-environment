@@ -88,9 +88,11 @@ function install_buildenv() {
 	apt-get -y upgrade
 	apt-get -y dist-upgrade
 	apt-get -y install software-properties-common
+	add-apt-repository -y multiverse
 	add-apt-repository -y ppa:ubuntu-toolchain-r/test
 	add-apt-repository -y ppa:cybermax-dexter/mingw-w64-backport
   	add-apt-repository -y ppa:savoury1/graphics
+	add-apt-repository -y ppa:savoury1/display
   	add-apt-repository -y ppa:savoury1/multimedia
   	add-apt-repository -y ppa:savoury1/ffmpeg4
 	add-apt-repository -y ppa:savoury1/backports
@@ -101,7 +103,6 @@ function install_buildenv() {
 
 	apt build-dep ffmpeg -y
 	apt install -y libpipewire-0.3-dev libvulkan-dev libpcap-dev libxcomposite-dev libwayland-dev gcc-11 g++-11 flex bison
-#	apt-get install libavcodec-dev libavformat-dev libavutil-dev libswscale-dev -y
 	apt-get install libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libgstreamer-plugins-good1.0-dev -y
 	apt-get install libcapi20-dev libpcsclite-dev libusb-1.0-0-dev samba-dev -y
 	apt install libcups2-dev libcupsfilters-dev -y
@@ -133,16 +134,20 @@ function install_buildenv() {
         --slave /usr/bin/lto-dump lto-dump /usr/bin/lto-dump-"\${vers}" \
         --slave /usr/bin/x86_64-linux-gnu-lto-dump x86_64-linux-gnu-lto-dump /usr/bin/x86_64-linux-gnu-lto-dump-"\${vers}"
 
+	apt install -y mesa-opencl-icd cmake git -y
+	apt install ocl-icd-libopencl1 ocl-icd-opencl-dev clinfo -y
+	apt install libgraphene-1.0-dev -y
 
 #---------------------------
 export PATH=/usr/local/bin/:\$PATH CFLAGS=-O2 CXXFLAGS=-O2 
 
-wayland_version=1.24.0;
-wayland_protocols_version=1.47;
-libpcap_version=1.10.5;
-libgpg_error_version=1.51;
-libgcrypt_version=1.10.3;
-libxkbcommon_version=1.13.1;
+wayland_version=1.26.0;
+wayland_protocols_version=1.50;
+libpcap_version=1.11.1;
+libgpg_error_version=1.59;
+libgcrypt_version=1.10.4;
+libxkbcommon_version=1.13.3;
+openssl_version=4.1.1;
 
 mkdir -pv /opt/builds
 
@@ -154,6 +159,7 @@ wget -O wayland-protocols.tar.xz https://gitlab.freedesktop.org/wayland/wayland-
 wget -O libpcap.tar.gz https://www.tcpdump.org/release/libpcap-\${libpcap_version}.tar.gz
 wget -O libgpg-error.tar.bz2 https://www.gnupg.org/ftp/gcrypt/libgpg-error/libgpg-error-\${libgpg_error_version}.tar.bz2
 wget -O libgcrypt.tar.bz2 https://www.gnupg.org/ftp/gcrypt/libgcrypt/libgcrypt-\${libgcrypt_version}.tar.bz2
+wget -O openssl.tar.gz https://github.com/openssl/openssl/releases/download/openssl-\${openssl_version}/openssl-\${openssl_version}.tar.gz
 
 tar xf libxkbcommon.tar.gz
 tar xf wayland-protocols.tar.xz
@@ -161,6 +167,7 @@ tar xf wayland.tar.xz
 tar xf libpcap.tar.gz
 tar xf libgpg-error.tar.bz2
 tar xf libgcrypt.tar.bz2
+tar xf openssl.tar.gz
 
 cd /opt/builds
 cd wayland-\${wayland_version}
@@ -190,9 +197,9 @@ cd libgpg-error-\${libgpg_error_version}
 
 cd /opt/builds
 cd libgcrypt-\${libgcrypt_version}
-export PKG_CONFIG_PATH=/usr/lib/x86_64-linux-gnu:\${PKG_CONFIG_PATH}
-./configure --prefix=/usr --libdir=/usr/lib/x86_64-linux-gnu/ && make -j\$(nproc) && make -j\$(nproc) install
+PKG_CONFIG_PATH=/usr/lib/x86_64-linux-gnu:\${PKG_CONFIG_PATH} ./configure --prefix=/usr --libdir=/usr/lib/x86_64-linux-gnu/ && make -j\$(nproc) && make -j\$(nproc) install
 
+# Already built packages to avoid waste of time due to compilation or annoying file to sort
 cd /opt/builds
 wget http://techer.pascal.free.fr/download/libvosk-ubuntu-18.04-amd64.tar.xz
 tar xf libvosk-ubuntu-18.04-amd64.tar.xz -C /
@@ -206,23 +213,36 @@ tar xf oss4v2--ubuntu-18.04-amd64.tar.xz -C /
 wget -O /usr/include/linux/ntsync.h https://raw.githubusercontent.com/zen-kernel/zen-kernel/refs/heads/6.13/main/include/uapi/linux/ntsync.h
 wget -O /usr/include/linux/userfaultfd.h https://raw.githubusercontent.com/zen-kernel/zen-kernel/refs/heads/6.13/main/include/uapi/linux/userfaultfd.h
 
-#apt install libdav1d-dev libopenh264-dev libfdk-aac-dev -y
-
 cd /opt/builds
 git clone --recursive https://github.com/videolan/dav1d.git
 cd dav1d/
-git checkout b546257f770768b2c88258c533da38b91a06f737
+git checkout cb287e947ecb40e1fb6626212143fdb35743c5a7
 meson setup build  -Denable_tools=false  -Denable_tests=false -Ddefault_library=static --prefix=/opt/extra_tools --libdir=/opt/extra_tools/lib
 meson compile -C build/
 meson install -C build/
 
 cd /opt/builds
-wget https://github.com/openssl/openssl/releases/download/openssl-4.1.1/openssl-4.1.1.tar.gz
-tar xf openssl-4.1.1.tar.gz 
-cd openssl-4.1.1
+cd openssl-\${openssl_version}
 ./config --prefix=/opt/extra_tools --libdir=/opt/extra_tools/lib no-shared
-make -j\$(nproc) &&make install
+make -j\$(nproc) && make install
 
+# Optional -- fdk aac. If Yes then FFmpeg options := '--enable-libfdk-aac --enable-libfdk-aac-dlopen' 
+cd /opt/builds/
+git clone --recursive https://github.com/mstorsjo/fdk-aac.git
+cd fdk-aac/
+git checkout ec82feb39662ac77e24ee9b324d5962e91bc79c5
+./autogen.sh 
+./configure --prefix=/opt/extra_tools/ --libdir=/opt/extra_tools/lib/ --enable-static --disable-shared
+make -j\$(nproc) && make install
+
+# Optional -- openh264. If Yes then FFmepg options := '--enable-libopenh264 --enable-libopenh264-dlopen'
+cd /opt/builds/
+git clone --recursive -b openh264v2.7.0 https://github.com/cisco/openh264.git
+cd openh264/
+git checkout 1bca62311e447fd9c39fc93de2c4b96cd5ce971c
+meson setup build -Dtests=disabled -Ddefault_library=static --prefix=/opt/extra_tools --libdir=/opt/extra_tools/lib
+meson compile -C build/
+meson install -C build/
 
 cd /opt/builds
 wget http://techer.pascal.free.fr/download/ffmpeg-8.1-git-custom.tar.xz
@@ -230,20 +250,20 @@ tar xf ffmpeg-8.1-git-custom.tar.xz
 cd ffmpeg-8.1-git-custom
 wget -qO- http://techer.pascal.free.fr/download/0001-avutil-hwcontext_vulkan-fix-build-with-Vulkan-Header.patch | patch -RtNp1
 
+	
 PKG_CONFIG_PATH=/opt/extra_tools/lib/pkgconfig/ PKG_CONFIG_LIBDIR=/opt/extra_tools/lib/pkgconfig/ \
-	./configure --prefix=/usr --libdir=/usr/lib/x86_64-linux-gnu --pkgconfigdir=/usr/share/pkgconfig --enable-optimizations \
-	--enable-autodetect --enable-gpl --enable-nonfree --enable-version3 --enable-vulkan --enable-lzma --enable-bzlib \
-	--enable-libdav1d --enable-bsfs --enable-demuxers --enable-decoders --enable-encoders --enable-network \
-	--enable-protocol=https --enable-pixelutils --cc=gcc-11 --enable-vulkan-static \
-	--enable-openssl --disable-decoder=vvc --extra-cflags=-static
-
-make -j\$(nproc) && make install
+	./configure --prefix=/usr --libdir=/usr/lib/x86_64-linux-gnu --pkgconfigdir=/usr/share/pkgconfig \
+	--enable-optimizations --enable-autodetect --enable-gpl --enable-nonfree --enable-version3 --enable-vulkan \
+	--enable-lzma --enable-bzlib --enable-libdav1d --enable-bsfs --enable-demuxers --enable-decoders --enable-encoders \
+	--enable-network --enable-pixelutils --cc=gcc-11 --enable-openssl \
+	--enable-libfdk-aac --enable-libfdk-aac-dlopen --enable-encoder=libfdk_aac --disable-encoder=aac --enable-libopenh264 --enable-libopenh264-dlopen \
+	--enable-vulkan-static --extra-cflags="-static" --pkg-config-flags="--static" --extra-libs="-lstdc++ -lm -lpthread" \
+	--disable-programs --disable-doc --disable-inline-asm \
+	--enable-protocol=https --enable-protocol=crypto --enable-protocol=rtmp --enable-protocol=rtmps \
+	--enable-hwaccels --enable-parsers --enable-filters --enable-muxers --disable-decoder=vvc \
+	&& make -j\$(nproc) && make install
 
 cd  /opt/builds
-
-apt install -y mesa-opencl-icd cmake git -y
-apt install ocl-icd-libopencl1 ocl-icd-opencl-dev clinfo -y
-
 git clone --recursive https://github.com/KhronosGroup/OpenXR-SDK.git
 cd OpenXR-SDK/
 git checkout 24a1f2b92d212501a2b1b8d30ffd53abf55fcfa8
@@ -251,6 +271,10 @@ cmake .  -DHAVE_FILESYSTEM_WITHOUT_LIB=0
 make -j\$(nproc) && make install
 
 rm -rf /opt/builds
+
+# Latest packages to install for Wine
+apt install valgrind gettext libgettextpo-dev libbluetooth-dev -y
+
 
 }
 
