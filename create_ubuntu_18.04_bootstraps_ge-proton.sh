@@ -170,11 +170,12 @@ tar xf libgcrypt.tar.bz2
 tar xf openssl.tar.gz
 
 cd /opt/builds
-
-# Glslang 16.3.0
-# glsc from shaderc 2026.2 
-# SPIRV-Tools 1.4.350.0 
-# SPIRV-Headers 1.4.350.0
+# All packages listes below are here already built -- respective links to build are provided
+# We just need to decompress
+# 1. SPIRV-Headers 1.4.350.0 : required by glsc -- https://www.fr.linuxfromscratch.org/view/blfs-systemd-svn/general/spirv-headers.html
+# 2. SPIRV-Tools 1.4.350.0  : required by glsc -- https://www.fr.linuxfromscratch.org/view/blfs-systemd-svn/general/spirv-tools.html
+# 3. Glslang 16.3.0 : required by glscl -- https://www.fr.linuxfromscratch.org/view/blfs-systemd-svn/x/glslang.html
+# 4. glsc from shaderc 2026.2 : required by FFmpeg and OpenXR-SDK -- https://www.fr.linuxfromscratch.org/view/blfs-systemd-svn/general/glslc.html
 wget http://techer.pascal.free.fr/download/glslang-glslc--ubuntu-18.04-amd64.tar.xz
 tar xf glslang-glslc--ubuntu-18.04-amd64.tar.xz -C /
 
