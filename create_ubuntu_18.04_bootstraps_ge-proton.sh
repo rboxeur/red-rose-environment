@@ -136,7 +136,7 @@ function install_buildenv() {
 
 	apt install -y mesa-opencl-icd cmake git -y
 	apt install ocl-icd-libopencl1 ocl-icd-opencl-dev clinfo -y
-	apt install libgraphene-1.0-dev -y
+	apt install libgraphene-1.0-dev libxcb-glx0-dev libjsoncpp-dev -y
 
 #---------------------------
 export PATH=/usr/local/bin/:\$PATH CFLAGS=-O2 CXXFLAGS=-O2 
@@ -170,6 +170,15 @@ tar xf libgcrypt.tar.bz2
 tar xf openssl.tar.gz
 
 cd /opt/builds
+
+# Glslang 16.3.0
+# glsc from shaderc 2026.2 
+# SPIRV-Tools 1.4.350.0 
+# SPIRV-Headers 1.4.350.0
+wget http://techer.pascal.free.fr/download/glslang-glslc--ubuntu-18.04-amd64.tar.xz
+tar xf glslang-glslc--ubuntu-18.04-amd64.tar.xz -C /
+
+cd /opt/builds
 cd wayland-\${wayland_version}
 meson setup build --prefix=/usr/ --libdir=/usr/lib/x86_64-linux-gnu/  -Ddocumentation=false
 meson compile -C build
@@ -183,7 +192,7 @@ meson install -C build
 
 cd /opt/builds
 cd libxkbcommon-xkbcommon-\${libxkbcommon_version}
-meson setup build -Denable-docs=false
+meson setup build -Denable-docs=false --prefix=/usr/ --libdir=/usr/lib/x86_64-linux-gnu/
 meson compile -C build
 meson install -C build
 
@@ -267,10 +276,11 @@ cd  /opt/builds
 git clone --recursive https://github.com/KhronosGroup/OpenXR-SDK.git
 cd OpenXR-SDK/
 git checkout 24a1f2b92d212501a2b1b8d30ffd53abf55fcfa8
-cmake .  -DHAVE_FILESYSTEM_WITHOUT_LIB=0
+mkdir build && cd build
+cmake .. -DCMAKE_INSTALL_PREFIX=/usr/ -DCMAKE_INSTALL_LIBDIR=/usr/lib/x86_64-linux-gnu/  -DHAVE_FILESYSTEM_WITHOUT_LIB=0
 make -j\$(nproc) && make install
 
-rm -rf /opt/builds
+#rm -rf /opt/builds
 
 # Latest packages to install for Wine
 apt install valgrind gettext libgettextpo-dev libbluetooth-dev -y
