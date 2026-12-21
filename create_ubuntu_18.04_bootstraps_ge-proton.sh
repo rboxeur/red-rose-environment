@@ -142,12 +142,13 @@ function install_buildenv() {
 export PATH=/usr/local/bin/:\$PATH CFLAGS=-O2 CXXFLAGS=-O2 
 
 wayland_version=1.26.0;
-wayland_protocols_version=1.50;
+wayland_protocols_version=1.49;
 libpcap_version=1.11.1;
 libgpg_error_version=1.59;
 libgcrypt_version=1.10.4;
 libxkbcommon_version=1.13.3;
 openssl_version=4.1.1;
+nasm_version=3.02;
 
 mkdir -pv /opt/builds
 
@@ -160,7 +161,9 @@ wget -O libpcap.tar.gz https://www.tcpdump.org/release/libpcap-\${libpcap_versio
 wget -O libgpg-error.tar.bz2 https://www.gnupg.org/ftp/gcrypt/libgpg-error/libgpg-error-\${libgpg_error_version}.tar.bz2
 wget -O libgcrypt.tar.bz2 https://www.gnupg.org/ftp/gcrypt/libgcrypt/libgcrypt-\${libgcrypt_version}.tar.bz2
 wget -O openssl.tar.gz https://github.com/openssl/openssl/releases/download/openssl-\${openssl_version}/openssl-\${openssl_version}.tar.gz
+wget -O nasm.tar.gz https://www.nasm.us/pub/nasm/releasebuilds/\${nasm_version}/nasm-\${nasm_version}.tar.gz
 
+tar xf nasm.tar.gz
 tar xf libxkbcommon.tar.gz
 tar xf wayland-protocols.tar.xz
 tar xf wayland.tar.xz
@@ -169,46 +172,133 @@ tar xf libgpg-error.tar.bz2
 tar xf libgcrypt.tar.bz2
 tar xf openssl.tar.gz
 
+# Nasm
 cd /opt/builds
-# All packages listes below are here already built -- respective links to build are provided
-# We just need to decompress
-# 1. SPIRV-Headers 1.4.350.0 : required by glsc -- https://www.fr.linuxfromscratch.org/view/blfs-systemd-svn/general/spirv-headers.html
-# 2. SPIRV-Tools 1.4.350.0  : required by glsc -- https://www.fr.linuxfromscratch.org/view/blfs-systemd-svn/general/spirv-tools.html
-# 3. Glslang 16.3.0 : required by glscl -- https://www.fr.linuxfromscratch.org/view/blfs-systemd-svn/x/glslang.html
-# 4. glsc from shaderc 2026.2 : required by FFmpeg and OpenXR-SDK -- https://www.fr.linuxfromscratch.org/view/blfs-systemd-svn/general/glslc.html
-wget http://techer.pascal.free.fr/download/glslang-glslc--ubuntu-18.04-amd64.tar.xz
-tar xf glslang-glslc--ubuntu-18.04-amd64.tar.xz -C /
+cd nasm-\${nasm_version}
+./autogen.sh
+mkdir build && cd build
+../configure --prefix=/usr/ --libdir=/usr/lib/x86_64-linux-gnu --enable-lto
+make -j\$(nproc) && make install
 
+# Yasm
+cd /opt/builds
+git clone --recursive https://github.com/yasm/yasm.git
+cd yasm/
+./autogen.sh
+./configure --prefix=/usr/ --libdir=/usr/lib/x86_64-linux-gnu
+make -j\$(nproc) && make install
+
+# Wayland -- required by Wine. Package version is outdated
 cd /opt/builds
 cd wayland-\${wayland_version}
 meson setup build --prefix=/usr/ --libdir=/usr/lib/x86_64-linux-gnu/  -Ddocumentation=false
 meson compile -C build
 meson install -C build
 
+# Wayland protocols -- required by Wine. Package version is outdated
 cd /opt/builds
 cd wayland-protocols-\${wayland_protocols_version}
 meson setup build --prefix=/usr/ --libdir=/usr/lib/x86_64-linux-gnu/
 meson compile -C build
 meson install -C build
 
+# All packages listes below are here already built
+# We just need to decompress
+# Source https://glfs-book.github.io/glfs/core/vulkan-sdk.html
+cd /opt/builds
+#wget http://techer.pascal.free.fr/download/vulkan-sdk-1.4.363.0--ubuntu-18.04-amd64.tar.xz
+#tar xf vulkan-sdk-1.4.363.0--ubuntu-18.04-amd64.tar.xz -C /
+
+cat > vulkan-sdk-1.4.363.0-list << __EOF__
+Vulkan-Headers/archive/vulkan-sdk-1.4.363.0/Vulkan-Headers-vulkan-sdk-1.4.363.0.tar.gz
+Vulkan-Loader/archive/vulkan-sdk-1.4.363.0/Vulkan-Loader-vulkan-sdk-1.4.363.0.tar.gz
+Vulkan-Utility-Libraries/archive/vulkan-sdk-1.4.363.0/Vulkan-Utility-Libraries-vulkan-sdk-1.4.363.0.tar.gz
+Vulkan-Tools/archive/vulkan-sdk-1.4.363.0/Vulkan-Tools-vulkan-sdk-1.4.363.0.tar.gz
+SPIRV-Headers/archive/vulkan-sdk-1.4.363.0/SPIRV-Headers-vulkan-sdk-1.4.363.0.tar.gz
+SPIRV-Tools/archive/vulkan-sdk-1.4.363.0/SPIRV-Tools-vulkan-sdk-1.4.363.0.tar.gz
+glslang/archive/vulkan-sdk-1.4.363.0/glslang-vulkan-sdk-1.4.363.0.tar.gz
+__EOF__
+
+mkdir vulkan-sdk-1.4.363.0 && cd vulkan-sdk-1.4.363.0 
+grep -v '^#' ../vulkan-sdk-1.4.363.0-list | wget -i- -c -B https://github.com/KhronosGroup/
+
+for package in {Vulkan-{Headers,Loader,Utility-Libraries,Tools},SPIRV-{Headers,Tools},glslang}
+do
+  longpackage=\$package-vulkan-sdk-1.4.363.0.tar.?z*
+  packagedir=\${longpackage%.tar.?z*}
+  tar -xf \$longpackage
+  pushd \$packagedir
+    mkdir build
+    cd    build
+    case \$package in
+      SPIRV-Tools )
+        cmake -D CMAKE_INSTALL_PREFIX=/usr     \
+              -D CMAKE_BUILD_TYPE=Release      \
+              -D SPIRV_WERROR=OFF              \
+              -D BUILD_SHARED_LIBS=ON          \
+              -D SPIRV_TOOLS_BUILD_STATIC=OFF  \
+              -D SPIRV-Headers_SOURCE_DIR=/usr \
+              -G Ninja ..
+      ;;
+      glslang )
+        cmake -D CMAKE_INSTALL_PREFIX=/usr     \
+              -D CMAKE_BUILD_TYPE=Release      \
+              -D ALLOW_EXTERNAL_SPIRV_TOOLS=ON \
+              -D BUILD_SHARED_LIBS=ON          \
+              -D GLSLANG_TESTS=OFF             \
+              -G Ninja ..
+      ;;
+      * )
+        cmake -D CMAKE_INSTALL_PREFIX=/usr     \
+              -D CMAKE_BUILD_TYPE=Release      \
+              -D CMAKE_SKIP_INSTALL_RPATH=ON   \
+              -G Ninja ..
+      ;;
+    esac
+    ninja
+    ninja install
+  popd
+  rm -rf \$packagedir
+done
+
+# glslc is required by a couple of packages: OpenXR, FFmpeg...
+wget https://github.com/google/shaderc/archive/v2026.4/shaderc-2026.4.tar.gz
+tar xf shaderc-2026.4.tar.gz && cd shaderc-2026.4/
+sed '/build-version/d'   -i glslc/CMakeLists.txt            &&
+sed '/third_party/d'     -i CMakeLists.txt                  &&
+sed 's|SPIRV|glslang/&|' -i libshaderc_util/src/compiler.cc &&
+echo '"2026.4"' > glslc/src/build-version.inc
+mkdir build &&
+cd    build &&
+cmake -D CMAKE_INSTALL_PREFIX=/usr \
+      -D CMAKE_BUILD_TYPE=Release  \
+      -D SHADERC_SKIP_TESTS=ON     \
+      -G Ninja .. && ninja && ninja install
+
+
+# libxkbcommon -- required by Wine. Package version is outdated
 cd /opt/builds
 cd libxkbcommon-xkbcommon-\${libxkbcommon_version}
 meson setup build -Denable-docs=false --prefix=/usr/ --libdir=/usr/lib/x86_64-linux-gnu/
 meson compile -C build
 meson install -C build
 
+# libpcap -- required by Wine. Package version is outdated
 cd /opt/builds
 cd libpcap-\${libpcap_version}/
 ./configure --prefix=/usr --libdir=/usr/lib/x86_64-linux-gnu/ && make -j\$(nproc) && make -j\$(nproc) install
 
-cd /opt/builds
+cd /opt/builds -- required by Wine. Package version is outdated
 cd libgpg-error-\${libgpg_error_version}
 ./configure --prefix=/usr --libdir=/usr/lib/x86_64-linux-gnu/ && make -j\$(nproc) && make -j\$(nproc) install
 
-cd /opt/builds
+cd /opt/builds -- required by Wine. Package version is outdated
 cd libgcrypt-\${libgcrypt_version}
 PKG_CONFIG_PATH=/usr/lib/x86_64-linux-gnu:\${PKG_CONFIG_PATH} ./configure --prefix=/usr --libdir=/usr/lib/x86_64-linux-gnu/ && make -j\$(nproc) && make -j\$(nproc) install
 
+# Additional packages: vosk, piper and ossv4
+# ------------------------------------------
+# Here I will not shared commands to build. Already provided in another script
 # Already built packages to avoid waste of time due to compilation or annoying file to sort
 cd /opt/builds
 wget http://techer.pascal.free.fr/download/libvosk-ubuntu-18.04-amd64.tar.xz
@@ -220,23 +310,35 @@ tar xf libpiper--ubuntu-18.04-amd64.tar.xz -C /
 wget http://techer.pascal.free.fr/download/oss4v2--ubuntu-18.04-amd64.tar.xz
 tar xf oss4v2--ubuntu-18.04-amd64.tar.xz -C /
 
+# Header files required by Wine for Ntsync support
 wget -O /usr/include/linux/ntsync.h https://raw.githubusercontent.com/zen-kernel/zen-kernel/refs/heads/6.13/main/include/uapi/linux/ntsync.h
 wget -O /usr/include/linux/userfaultfd.h https://raw.githubusercontent.com/zen-kernel/zen-kernel/refs/heads/6.13/main/include/uapi/linux/userfaultfd.h
 
+# SDL -- System provides the good versoion but we need to rebuild it to have gamepads support
+cd /opt/builds
+git clone --recursive -b release-2.32.x https://github.com/libsdl-org/SDL.git 
+cd SDL
+./autogen.sh
+mkdir build && cd build
+../configure --prefix=/usr/ --libdir=/usr/lib/x86_64-linux-gnu
+make -j\$(nproc) && rm -vf /usr/lib/x86_64-linux-gnu/*SDL* && make install
+
+# dav1d -- required for ffmpeg to build Winedso(Wine)
 cd /opt/builds
 git clone --recursive https://github.com/videolan/dav1d.git
 cd dav1d/
 git checkout cb287e947ecb40e1fb6626212143fdb35743c5a7
-meson setup build  -Denable_tools=false  -Denable_tests=false -Ddefault_library=static --prefix=/opt/extra_tools --libdir=/opt/extra_tools/lib
+meson setup build  -Denable_tools=false  -Denable_asm=true -Denable_tests=false -Ddefault_library=static --prefix=/opt/extra_tools --libdir=/opt/extra_tools/lib --buildtype=release
 meson compile -C build/
 meson install -C build/
 
+# OpenSSL - required by FFmpeg to build Winedso(Wine)
 cd /opt/builds
 cd openssl-\${openssl_version}
 ./config --prefix=/opt/extra_tools --libdir=/opt/extra_tools/lib no-shared
 make -j\$(nproc) && make install
 
-# Optional -- fdk aac. If Yes then FFmpeg options := '--enable-libfdk-aac --enable-libfdk-aac-dlopen' 
+# Fdk aac -- optional for FFmpeg . If Yes then FFmpeg options := '--enable-libfdk-aac --enable-libfdk-aac-dlopen' 
 cd /opt/builds/
 git clone --recursive https://github.com/mstorsjo/fdk-aac.git
 cd fdk-aac/
@@ -245,7 +347,7 @@ git checkout ec82feb39662ac77e24ee9b324d5962e91bc79c5
 ./configure --prefix=/opt/extra_tools/ --libdir=/opt/extra_tools/lib/ --enable-static --disable-shared
 make -j\$(nproc) && make install
 
-# Optional -- openh264. If Yes then FFmepg options := '--enable-libopenh264 --enable-libopenh264-dlopen'
+# openh264 -- optional for FFmpeg . If Yes then FFmepg options := '--enable-libopenh264 --enable-libopenh264-dlopen'
 cd /opt/builds/
 git clone --recursive -b openh264v2.7.0 https://github.com/cisco/openh264.git
 cd openh264/
@@ -254,12 +356,13 @@ meson setup build -Dtests=disabled -Ddefault_library=static --prefix=/opt/extra_
 meson compile -C build/
 meson install -C build/
 
+# FFmpeg -- required by Winedso (Wine). We build it statically so it will not be worth to provide it to our Wine builds
 cd /opt/builds
 wget http://techer.pascal.free.fr/download/ffmpeg-8.1-git-custom.tar.xz
 tar xf ffmpeg-8.1-git-custom.tar.xz
 cd ffmpeg-8.1-git-custom
+# Reverting a patch from master to get back to vulkan < 1.4.370 (my fault)
 wget -qO- http://techer.pascal.free.fr/download/0001-avutil-hwcontext_vulkan-fix-build-with-Vulkan-Header.patch | patch -RtNp1
-
 	
 PKG_CONFIG_PATH=/opt/extra_tools/lib/pkgconfig/ PKG_CONFIG_LIBDIR=/opt/extra_tools/lib/pkgconfig/ \
 	./configure --prefix=/usr --libdir=/usr/lib/x86_64-linux-gnu --pkgconfigdir=/usr/share/pkgconfig \
@@ -268,7 +371,7 @@ PKG_CONFIG_PATH=/opt/extra_tools/lib/pkgconfig/ PKG_CONFIG_LIBDIR=/opt/extra_too
 	--enable-network --enable-pixelutils --cc=gcc-11 --enable-openssl \
 	--enable-libfdk-aac --enable-libfdk-aac-dlopen --enable-encoder=libfdk_aac --disable-encoder=aac --enable-libopenh264 --enable-libopenh264-dlopen \
 	--enable-vulkan-static --extra-cflags="-static" --pkg-config-flags="--static" --extra-libs="-lstdc++ -lm -lpthread" \
-	--disable-programs --disable-doc --disable-inline-asm \
+	--disable-programs --disable-doc --enable-inline-asm \
 	--enable-protocol=https --enable-protocol=crypto --enable-protocol=rtmp --enable-protocol=rtmps \
 	--enable-hwaccels --enable-parsers --enable-filters --enable-muxers --disable-decoder=vvc \
 	&& make -j\$(nproc) && make install
