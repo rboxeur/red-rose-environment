@@ -134,7 +134,7 @@ function install_buildenv() {
         --slave /usr/bin/lto-dump lto-dump /usr/bin/lto-dump-"\${vers}" \
         --slave /usr/bin/x86_64-linux-gnu-lto-dump x86_64-linux-gnu-lto-dump /usr/bin/x86_64-linux-gnu-lto-dump-"\${vers}"
 
-	apt install -y mesa-opencl-icd cmake git -y
+	apt install mesa-opencl-icd cmake git -y
 	apt install ocl-icd-libopencl1 ocl-icd-opencl-dev clinfo -y
 	apt install libgraphene-1.0-dev libxcb-glx0-dev libjsoncpp-dev -y
 
@@ -172,7 +172,7 @@ tar xf libgpg-error.tar.bz2
 tar xf libgcrypt.tar.bz2
 tar xf openssl.tar.gz
 
-# Nasm
+# Nasm ------------------------------------------------------------------------------------------------------------------------
 cd /opt/builds
 cd nasm-\${nasm_version}
 ./autogen.sh
@@ -180,7 +180,7 @@ mkdir build && cd build
 ../configure --prefix=/usr/ --libdir=/usr/lib/x86_64-linux-gnu --enable-lto
 make -j\$(nproc) && make install
 
-# Yasm
+# Yasm ----------------------------------------------------------------------------------------------------------------------
 cd /opt/builds
 git clone --recursive https://github.com/yasm/yasm.git
 cd yasm/
@@ -188,22 +188,21 @@ cd yasm/
 ./configure --prefix=/usr/ --libdir=/usr/lib/x86_64-linux-gnu
 make -j\$(nproc) && make install
 
-# Wayland -- required by Wine. Package version is outdated
+# Wayland -- required by Wine. Package version is outdated -------------------------------------------------------------------
 cd /opt/builds
 cd wayland-\${wayland_version}
 meson setup build --prefix=/usr/ --libdir=/usr/lib/x86_64-linux-gnu/  -Ddocumentation=false
 meson compile -C build
 meson install -C build
 
-# Wayland protocols -- required by Wine. Package version is outdated
+# Wayland protocols -- required by Wine. Package version is outdated --------------------------------------------------------
 cd /opt/builds
 cd wayland-protocols-\${wayland_protocols_version}
 meson setup build --prefix=/usr/ --libdir=/usr/lib/x86_64-linux-gnu/
 meson compile -C build
 meson install -C build
 
-# All packages listes below are here already built
-# We just need to decompress
+# Vulkan-SDK 1.4.363.0 ------------------------------------------------------------------------------------------------------
 # Source https://glfs-book.github.io/glfs/core/vulkan-sdk.html
 cd /opt/builds
 #wget http://techer.pascal.free.fr/download/vulkan-sdk-1.4.363.0--ubuntu-18.04-amd64.tar.xz
@@ -276,27 +275,62 @@ cmake -D CMAKE_INSTALL_PREFIX=/usr \
       -G Ninja .. && ninja && ninja install
 
 
-# libxkbcommon -- required by Wine. Package version is outdated
+# OpenCL-SDK-2026.05.29 -----------------------------------------------------------------------------------------------------
+# Source: https://glfs-book.github.io/glfs/core/opencl-sdk.html
+cd /opt/builds
+
+cat > opencl-sdk-list-2026.05.29 << __EOF__
+OpenCL-Headers/archive/v2026.05.29/OpenCL-Headers-2026.05.29.tar.gz
+OpenCL-CLHPP/archive/v2026.05.29/OpenCL-CLHPP-2026.05.29.tar.gz
+OpenCL-ICD-Loader/archive/v2026.05.29/OpenCL-ICD-Loader-2026.05.29.tar.gz
+__EOF__
+
+mkdir opencl-sdk-2026.05.29 &&
+cd    opencl-sdk-2026.05.29 &&
+grep -v '^#' ../opencl-sdk-list-2026.05.29 | wget -i- -c -B https://github.com/KhronosGroup/
+
+for package in OpenCL-{Headers,CLHPP,ICD-Loader}
+do
+  longpackage=\$package-2026.05.29.tar.?z*
+  packagedir=\${longpackage%.tar.?z*}
+  tar -xf \$longpackage
+  pushd \$packagedir
+    mkdir build
+    cd    build
+    cmake -D CMAKE_INSTALL_PREFIX=/usr \
+          -D CMAKE_BUILD_TYPE=Release  \
+          -D BUILD_TESTING=OFF         \
+          -D BUILD_EXAMPLES=OFF        \
+          -G Ninja ..
+    ninja
+    ninja install
+  popd
+  rm -rf \$packagedir
+done
+
+# libxkbcommon -- required by Wine. Package version is outdated -------------------------------------------------------------
 cd /opt/builds
 cd libxkbcommon-xkbcommon-\${libxkbcommon_version}
 meson setup build -Denable-docs=false --prefix=/usr/ --libdir=/usr/lib/x86_64-linux-gnu/
 meson compile -C build
 meson install -C build
 
-# libpcap -- required by Wine. Package version is outdated
+# libpcap -- required by Wine. Package version is outdated ------------------------------------------------------------------
 cd /opt/builds
 cd libpcap-\${libpcap_version}/
 ./configure --prefix=/usr --libdir=/usr/lib/x86_64-linux-gnu/ && make -j\$(nproc) && make -j\$(nproc) install
 
-cd /opt/builds -- required by Wine. Package version is outdated
+# libgpg-error -- required by Wine. Package version is outdated -------------------------------------------------------------
+cd /opt/builds 
 cd libgpg-error-\${libgpg_error_version}
 ./configure --prefix=/usr --libdir=/usr/lib/x86_64-linux-gnu/ && make -j\$(nproc) && make -j\$(nproc) install
 
-cd /opt/builds -- required by Wine. Package version is outdated
+# libgcrypt -- required by Wine. Package version is outdated ----------------------------------------------------------------
+cd /opt/builds 
 cd libgcrypt-\${libgcrypt_version}
 PKG_CONFIG_PATH=/usr/lib/x86_64-linux-gnu:\${PKG_CONFIG_PATH} ./configure --prefix=/usr --libdir=/usr/lib/x86_64-linux-gnu/ && make -j\$(nproc) && make -j\$(nproc) install
 
-# Additional packages: vosk, piper and ossv4
+# Additional packages: vosk, piper and ossv4 
 # ------------------------------------------
 # Here I will not shared commands to build. Already provided in another script
 # Already built packages to avoid waste of time due to compilation or annoying file to sort
@@ -371,7 +405,7 @@ PKG_CONFIG_PATH=/opt/extra_tools/lib/pkgconfig/ PKG_CONFIG_LIBDIR=/opt/extra_too
 	--enable-network --enable-pixelutils --cc=gcc-11 --enable-openssl \
 	--enable-libfdk-aac --enable-libfdk-aac-dlopen --enable-encoder=libfdk_aac --disable-encoder=aac --enable-libopenh264 --enable-libopenh264-dlopen \
 	--enable-vulkan-static --extra-cflags="-static" --pkg-config-flags="--static" --extra-libs="-lstdc++ -lm -lpthread" \
-	--disable-programs --disable-doc --enable-inline-asm \
+	--disable-programs --disable-doc --disable-inline-asm \
 	--enable-protocol=https --enable-protocol=crypto --enable-protocol=rtmp --enable-protocol=rtmps \
 	--enable-hwaccels --enable-parsers --enable-filters --enable-muxers --disable-decoder=vvc \
 	&& make -j\$(nproc) && make install
@@ -381,7 +415,7 @@ git clone --recursive https://github.com/KhronosGroup/OpenXR-SDK.git
 cd OpenXR-SDK/
 git checkout 24a1f2b92d212501a2b1b8d30ffd53abf55fcfa8
 mkdir build && cd build
-cmake .. -DCMAKE_INSTALL_PREFIX=/usr/ -DCMAKE_INSTALL_LIBDIR=/usr/lib/x86_64-linux-gnu/  -DHAVE_FILESYSTEM_WITHOUT_LIB=0
+cmake .. -DCMAKE_INSTALL_PREFIX=/usr/ -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_LIBDIR=/usr/lib/x86_64-linux-gnu/  -DHAVE_FILESYSTEM_WITHOUT_LIB=0
 make -j\$(nproc) && make install
 
 #rm -rf /opt/builds
