@@ -108,6 +108,7 @@ struct window
     unsigned int     dmabuf_pending_count;    /* swapchain creation in progress */
     unsigned int     dmabuf_producer_count;   /* active users of the frame socket */
     unsigned int     gdi_overlay_producer_count; /* active GDI overlay producers */
+    unsigned int     gdi_overlay_owner_host; /* GDI overlay frames are for the owner's process */
     unsigned int     dmabuf_exclusive_count;  /* producer count from exclusive opens */
 };
 
@@ -745,6 +746,7 @@ static struct window *create_window( struct window *parent, struct window *owner
     win->dmabuf_pending_count = 0;
     win->dmabuf_producer_count = 0;
     win->gdi_overlay_producer_count = 0;
+    win->gdi_overlay_owner_host = 0;
     win->dmabuf_exclusive_count = 0;
     win->window_rect = win->visible_rect = win->surface_rect = win->client_rect = empty_rect;
     list_init( &win->children );
@@ -1388,6 +1390,7 @@ static void hwnd_dmabuf_release_server_channel( struct window *win )
 
 static void hwnd_dmabuf_release_gdi_overlay_server_channel( struct window *win )
 {
+    win->gdi_overlay_owner_host = 0;
     if (win->gdi_overlay_channel_producer)
     {
         release_object( win->gdi_overlay_channel_producer );
@@ -1416,6 +1419,59 @@ static unsigned int hwnd_dmabuf_count_frames( struct window *win )
     LIST_FOR_EACH_ENTRY( child, &win->children, struct window, entry )
         count += hwnd_dmabuf_count_frames( child );
     return count;
+}
+
+/* A toplevel of another process whose GDI frames are for host, its owner, to
+ * composite, as the owned windows Windows draws above their owner. */
+static int hwnd_dmabuf_is_owned_frame( struct window *host, struct window *win )
+{
+    struct window *owner;
+    unsigned int depth;
+
+    if (!win->gdi_overlay_owner_host || !win->gdi_overlay_producer_count || !is_visible( win ))
+        return 0;
+    if (!win->thread || !host->thread || win->thread->process == host->thread->process) return 0;
+    /* through owners of the same process that are composited themselves, such
+     * as a popup of a tooltip, up to the toplevel compositing them all */
+    for (depth = 0, owner = win; depth < 16; depth++)
+    {
+        if (!owner->owner || !(owner = get_user_object( owner->owner, NTUSER_OBJ_WINDOW ))) return 0;
+        while (owner->parent && !is_desktop_window( owner->parent )) owner = owner->parent;
+        if (owner == host) return 1;
+        if (!owner->gdi_overlay_owner_host || !owner->thread ||
+            owner->thread->process != win->thread->process)
+            return 0;
+    }
+    return 0;
+}
+
+/* An owned window's rects are in its own DPI, not shared with the host like a
+ * child's: give them in the host monitor's DPI, the raw pixels the host
+ * places its surfaces in. Per-monitor aware rects are raw on any monitor,
+ * whichever monitor's DPI their window has. */
+static void hwnd_dmabuf_owned_frame_info( struct window *host, struct window *win,
+                                          hwnd_dmabuf_frame_info_t *info )
+{
+    unsigned int to = get_monitor_dpi( host );
+    unsigned int from = NTUSER_DPI_CONTEXT_IS_MONITOR_AWARE( win->shared->dpi_context ) ?
+                        to : get_window_dpi( win );
+    unsigned int host_dpi = get_window_dpi( host );
+    int host_x, host_y;
+
+    hwnd_dmabuf_frame_info_from_window( host, win, info );
+    info->opened |= HWND_DMABUF_FRAME_OWNED;
+    info->dpi = to;
+    if (from == to && host_dpi == to) return;
+    /* back to screen coordinates, mapped, then relative to the host's
+     * client area mapped the same way */
+    hwnd_dmabuf_host_client_origin( host, &host_x, &host_y );
+    offset_rect( &info->window, host_x, host_y );
+    offset_rect( &info->client, host_x, host_y );
+    map_dpi_rect( win, &info->window, from, to );
+    map_dpi_rect( win, &info->client, from, to );
+    map_dpi_point( host, &host_x, &host_y, host_dpi, to );
+    offset_rect( &info->window, -host_x, -host_y );
+    offset_rect( &info->client, -host_x, -host_y );
 }
 
 static void hwnd_dmabuf_fill_frame_info( struct window *host, struct window *win,
@@ -3284,7 +3340,8 @@ DECL_HANDLER(hwnd_list_dmabuf_frames)
 {
     struct window *host = get_window( req->host_hwnd );
     hwnd_dmabuf_frame_info_t *frames;
-    unsigned int count, copied = 0, max_count;
+    unsigned int count, copied = 0, max_count, owned = 0;
+    struct window *win;
 
     reply->status = HWND_DMABUF_NOT_FOUND;
     reply->count = 0;
@@ -3292,7 +3349,10 @@ DECL_HANDLER(hwnd_list_dmabuf_frames)
     if (!host)
         return;
 
-    count = hwnd_dmabuf_count_frames( host );
+    if (host->parent && is_desktop_window( host->parent ))
+        LIST_FOR_EACH_ENTRY( win, &host->parent->children, struct window, entry )
+            if (hwnd_dmabuf_is_owned_frame( host, win )) owned++;
+    count = hwnd_dmabuf_count_frames( host ) + owned;
     reply->count = count;
     reply->status = HWND_DMABUF_OK;
     if (!count)
@@ -3304,6 +3364,15 @@ DECL_HANDLER(hwnd_list_dmabuf_frames)
     if (!(frames = set_reply_data_size( max_count * sizeof(*frames) )))
         return;
     hwnd_dmabuf_fill_frame_info( host, host, frames, max_count, &copied );
+
+    /* owned windows after the host's own frames */
+    if (owned)
+        LIST_FOR_EACH_ENTRY( win, &host->parent->children, struct window, entry )
+        {
+            if (!hwnd_dmabuf_is_owned_frame( host, win )) continue;
+            if (copied < max_count) hwnd_dmabuf_owned_frame_info( host, win, &frames[copied] );
+            copied++;
+        }
 }
 
 
@@ -3460,6 +3529,9 @@ DECL_HANDLER(hwnd_dmabuf_get_channel)
             return;
         }
         hwnd_dmabuf_commit_gdi_overlay_producer_open( win );
+        /* only an owned toplevel is composited by its owner */
+        win->gdi_overlay_owner_host = (req->flags & HWND_DMABUF_CHANNEL_OWNER_HOST) &&
+                                      win->owner && win->parent && is_desktop_window( win->parent );
         reply->status = HWND_DMABUF_OK;
         return;
     }

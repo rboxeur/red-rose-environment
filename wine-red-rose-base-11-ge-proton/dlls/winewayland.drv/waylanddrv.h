@@ -189,6 +189,10 @@ struct wayland_pointer
     struct zwp_relative_pointer_v1 *zwp_relative_pointer_v1;
     struct wp_cursor_shape_device_v1 *wp_cursor_shape_device_v1;
     HWND focused_hwnd;
+    /* window of another process composited by focused_hwnd under the pointer,
+     * kept while buttons are down like the compositor's implicit grab */
+    HWND input_hwnd;
+    UINT buttons_down;
     HWND constraint_hwnd;
     BOOL pending_warp;
     POINT warp;
@@ -207,6 +211,7 @@ struct wayland_touch_point
     struct wl_list link;
     LPARAM xy;
     HWND focused_hwnd;
+    HWND input_hwnd;  /* the window input goes to, see wayland_surface_get_owned_window_at() */
     int32_t id;
 };
 
@@ -676,6 +681,9 @@ RECT map_rect_from_surface(struct wayland_surface *surface, RECT rect);
 POINT map_point_from_surface(struct wayland_surface *surface, POINT point);
 BOOL wayland_surface_get_max_track_size(struct wayland_surface *surface, SIZE *size);
 BOOL wayland_surface_has_hwnd_dmabuf_content(struct wayland_surface *surface);
+HWND wayland_surface_get_owned_window_at(struct wayland_surface *surface, POINT pt);
+BOOL wayland_surface_has_owned_window(struct wayland_surface *surface, HWND hwnd);
+void wayland_surface_drop_owned_window(struct wayland_surface *surface, HWND hwnd);
 BOOL wayland_surface_client_is_unmaskable(struct wayland_surface *surface);
 void wayland_surface_sync_window_regions(struct wayland_surface *surface,
                                          struct window_surface *window_surface);
@@ -703,6 +711,7 @@ void wayland_surface_ensure_contents(struct wayland_surface *surface,
 void wayland_surface_set_title(struct wayland_surface *surface, LPCWSTR title);
 void wayland_surface_assign_icon(struct wayland_surface *surface);
 void wayland_surface_set_icon_buffer(struct wayland_surface *surface, UINT type, const ICONINFO *ii);
+UINT32 wayland_alpha_multiplier(BYTE alpha, UINT flags);
 void wayland_surface_set_opacity(struct wayland_surface *surface, BYTE alpha, UINT flags);
 void wayland_surface_flash_window(struct wayland_surface *surface);
 void wayland_surface_activate(struct wayland_surface *surface);
@@ -808,6 +817,11 @@ struct wayland_win_data
     BOOL ime_enabled;
     int num_ime_children;
     UINT32 alpha_multiplier;
+    /* toplevel of another process compositing this unmanaged window, which
+     * then has no Wayland surface of its own; set on each WindowPosChanged
+     * and copied to the window surface, whose flush sends the pixels there */
+    HWND external_host;
+    BOOL was_hosted;      /* ever composited elsewhere: may go back there from a toplevel */
 
     UINT state_update_cmd;
     UINT state_update_swp_flags;
@@ -838,6 +852,7 @@ void wayland_dispatcher_wake(void);
 struct wayland_client_surface *get_client_surface(HWND hwnd);
 void set_client_surface(HWND hwnd, struct wayland_client_surface *client);
 void wayland_client_surfaces_attach(struct wayland_win_data *data, HWND toplevel);
+void wayland_window_surface_set_external_host(struct window_surface *window_surface, HWND host);
 BOOL set_window_surface_contents(HWND hwnd, struct wayland_shm_buffer *shm_buffer,
                                  HRGN damage_region, BOOL content_over_producer);
 struct wayland_shm_buffer *get_window_surface_contents(HWND hwnd);

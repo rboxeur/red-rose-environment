@@ -471,6 +471,9 @@ struct swapchain
     BOOL client_active;             /* client-surface activation was committed */
     BOOL native_presenter;          /* swapchain presents through host WSI */
     LONG frame_discarded;           /* the driver had the last frame discarded instead of presented */
+    LONG64 released_present_id;     /* highest present id of the frames that were released instead of presented */
+    LONG host_frames_missed;        /* frames were released since the host last presented one */
+    VkPresentModeKHR present_mode;  /* mode of the host swapchain, as of its last present */
 
     /* fs hack data below */
     UINT fshack_dpi;
@@ -1856,6 +1859,17 @@ static VkResult convert_device_create_info( struct vulkan_physical_device *physi
         }
         maintenance->swapchainMaintenance1 = VK_TRUE;
         device->release_swapchain_images = TRUE;
+    }
+
+    /* The host's Anti-Lag is reset when presents resume after frames that were
+     * released, see device_restart_frame_pacing(). The driver takes calls only
+     * with the feature enabled. */
+    if (device->extensions.has_VK_AMD_anti_lag)
+    {
+        const VkPhysicalDeviceAntiLagFeaturesAMD *anti_lag;
+
+        anti_lag = find_next_struct( info->pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ANTI_LAG_FEATURES_AMD );
+        device->anti_lag_enabled = anti_lag && anti_lag->antiLag;
     }
 
     /* Force-enable the extensions the cross-process producer needs so we can
@@ -5901,6 +5915,7 @@ static VkResult win32u_vkCreateSwapchainKHR( VkDevice client_device, const VkSwa
 
     vulkan_object_init( &swapchain->obj.obj, host_swapchain );
     swapchain->surface = surface;
+    swapchain->present_mode = create_info_host.presentMode;
     swapchain->presentation_generation =
         ReadAcquire( &surface->client->presentation_generation );
     surface->swapchain = swapchain;
@@ -6137,7 +6152,44 @@ static VkResult win32u_vkAcquireNextImageKHR( VkDevice client_device, VkSwapchai
     return res;
 }
 
-static BOOL should_skip_wait( const struct swapchain *swapchain )
+/* The id that a present gives the frame of one of its swapchains, 0 without one. */
+static uint64_t get_present_id( const VkPresentInfoKHR *info, uint32_t index )
+{
+    const VkPresentId2KHR *id2 = find_next_struct( info->pNext, VK_STRUCTURE_TYPE_PRESENT_ID_2_KHR );
+    const VkPresentIdKHR *id = find_next_struct( info->pNext, VK_STRUCTURE_TYPE_PRESENT_ID_KHR );
+
+    if (id2 && id2->pPresentIds && index < id2->swapchainCount) return id2->pPresentIds[index];
+    if (id && id->pPresentIds && index < id->swapchainCount) return id->pPresentIds[index];
+    return 0;
+}
+
+/* A frame is released instead of presented, the host never learns of it. */
+static void swapchain_frame_released( struct swapchain *swapchain, const VkPresentInfoKHR *info, uint32_t index )
+{
+    uint64_t id = get_present_id( info, index );
+
+    /* the presents of a swapchain are serialized: this is the only writer */
+    if (id > (uint64_t)ReadNoFence64( &swapchain->released_present_id ))
+        WriteRelease64( &swapchain->released_present_id, id );
+    WriteRelease( &swapchain->host_frames_missed, TRUE );
+}
+
+/* The host saw no present for the frames that were released, however long that
+ * went on. A driver that paces the frames of the application by its presents
+ * takes all that was rendered meanwhile for one frame: RADV's Anti-Lag kept a
+ * test program asleep for 9 to 11 seconds after 30 seconds off screen, before
+ * its next frame. Have it start over. The application turns it back on with
+ * the update that it makes for every frame. */
+static void device_restart_frame_pacing( struct vulkan_device *device )
+{
+    VkAntiLagDataAMD anti_lag = {.sType = VK_STRUCTURE_TYPE_ANTI_LAG_DATA_AMD, .mode = VK_ANTI_LAG_MODE_OFF_AMD};
+
+    if (!device->anti_lag_enabled || !device->p_vkAntiLagUpdateAMD) return;
+    TRACE( "host presents resume, resetting Anti-Lag of device %p\n", device );
+    device->p_vkAntiLagUpdateAMD( device->host.device, &anti_lag );
+}
+
+static BOOL should_skip_wait( const struct swapchain *swapchain, uint64_t present_id )
 {
     HWND hwnd = swapchain->surface->hwnd;
 
@@ -6148,6 +6200,10 @@ static BOOL should_skip_wait( const struct swapchain *swapchain )
     }
     /* a frame that was discarded is never presented */
     if (ReadAcquire( &swapchain->frame_discarded )) return TRUE;
+    /* nor is any frame before the last one that was released: a wait that
+     * comes late for one of them, as from an application that presents ahead,
+     * would sit out a slice of the host's timeout for every such frame */
+    if (present_id && present_id <= (uint64_t)ReadAcquire64( &swapchain->released_present_id )) return TRUE;
     /* nor is a frame on a surface that another presenter of the window has
      * hidden since: its swapchain stays valid, unlike one that was retired */
     if (!ReadAcquire( &swapchain->surface->client->presentation_owner )) return TRUE;
@@ -6192,7 +6248,7 @@ static VkResult swapchain_wait_for_present( struct vulkan_device *device,
         }
 
         if (res != VK_TIMEOUT) return res;
-        if (should_skip_wait( swapchain )) return VK_SUCCESS;
+        if (should_skip_wait( swapchain, present_id )) return VK_SUCCESS;
 
         if (infinite && (stalled += slice) >= WINE_VK_PRESENT_WAIT_STALL_NS)
         {
@@ -6220,7 +6276,7 @@ static VkResult win32u_vkWaitForPresentKHR( VkDevice client_device, VkSwapchainK
      * itself. Report presentation as proceeding. */
     if (swapchain->managed) return VK_SUCCESS;
 
-    if (swapchain->surface && should_skip_wait( swapchain ))
+    if (swapchain->surface && should_skip_wait( swapchain, presentId ))
         return VK_SUCCESS;
 
     return swapchain_wait_for_present( device, swapchain, presentId, timeout, NULL );
@@ -6236,7 +6292,7 @@ static VkResult win32u_vkWaitForPresent2KHR( VkDevice client_device, VkSwapchain
 
     if (swapchain->managed) return VK_SUCCESS;
 
-    if (swapchain->surface && should_skip_wait( swapchain ))
+    if (swapchain->surface && should_skip_wait( swapchain, info->presentId ))
         return VK_SUCCESS;
 
     return swapchain_wait_for_present( device, swapchain, info->presentId,
@@ -6951,6 +7007,12 @@ static BOOL present_is_superseded( const VkPresentInfoKHR *present_info, uint32_
     return FALSE;
 }
 
+/* Whether a present in this mode waits in the host for the compositor to take the previous frame. */
+static BOOL present_mode_waits_for_compositor( VkPresentModeKHR mode )
+{
+    return mode == VK_PRESENT_MODE_FIFO_KHR || mode == VK_PRESENT_MODE_FIFO_RELAXED_KHR;
+}
+
 static VkResult win32u_vkQueuePresentKHR( VkQueue client_queue, const VkPresentInfoKHR *client_present_info )
 {
     VkPresentInfoKHR present_info_data = *client_present_info;
@@ -6964,6 +7026,7 @@ static VkResult win32u_vkQueuePresentKHR( VkQueue client_queue, const VkPresentI
     uint32_t hidden_indices_buffer[16], *hidden_indices = hidden_indices_buffer;
     VkSemaphore *host_wait_semaphores = NULL;
     const VkSwapchainPresentFenceInfoKHR *present_fence_info = NULL;
+    const VkSwapchainPresentModeInfoKHR *present_mode_info;
     struct wine_managed_swapchain *first_managed = NULL;
     uint32_t host_count = 0, hidden_count = 0;
     BOOL skip_managed = FALSE;
@@ -6972,6 +7035,8 @@ static VkResult win32u_vkQueuePresentKHR( VkQueue client_queue, const VkPresentI
     BOOL can_release = !!release_images;
     struct client_surface **prepared;
     uint32_t prepared_count = 0;
+    BOOL *throttled = NULL;
+    BOOL host_resumes = FALSE;
     VkCommandBuffer *blit_cmds;
     struct mempool pool = {0};
     uint32_t blit_count = 0;
@@ -6986,6 +7051,9 @@ static VkResult win32u_vkQueuePresentKHR( VkQueue client_queue, const VkPresentI
     if (present_info->swapchainCount > ARRAY_SIZE(hidden_indices_buffer) &&
         !(hidden_indices = mem_alloc( &pool, present_info->swapchainCount * sizeof(*hidden_indices) ))) goto failed;
     if (!(prepared = mem_alloc( &pool, present_info->swapchainCount * sizeof(*prepared) ))) goto failed;
+    if (!(throttled = mem_alloc( &pool, present_info->swapchainCount * sizeof(*throttled) ))) goto failed;
+    memset( throttled, 0, present_info->swapchainCount * sizeof(*throttled) );
+    present_mode_info = find_next_struct( present_info->pNext, VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_MODE_INFO_KHR );
 
     for (uint32_t i = 0; i < present_info->swapchainCount; ++i)
     {
@@ -7031,12 +7099,17 @@ static VkResult win32u_vkQueuePresentKHR( VkQueue client_queue, const VkPresentI
     for (uint32_t i = 0; i < present_info->swapchainCount; i++)
     {
         struct swapchain *swapchain = swapchain_from_handle( present_info->pSwapchains[i] );
+        VkPresentModeKHR present_mode;
+
         if (swapchain->managed)
         {
             if (!first_managed) first_managed = swapchain->managed;
             continue;
         }
         WriteRelease( &swapchain->frame_discarded, FALSE );
+        present_mode = swapchain->present_mode;
+        if (present_mode_info && i < present_mode_info->swapchainCount && present_mode_info->pPresentModes)
+            present_mode = present_mode_info->pPresentModes[i];
         /* A hidden window is never shown, and on Wayland its client surface has no
          * role, so the compositor never sends the frame callbacks a FIFO present
          * waits for (NVIDIA blocks forever). Release the image instead, like the
@@ -7045,6 +7118,7 @@ static VkResult win32u_vkQueuePresentKHR( VkQueue client_queue, const VkPresentI
         {
             if (can_release)
             {
+                swapchain_frame_released( swapchain, present_info, i );
                 hidden_indices[hidden_count++] = i;
                 continue;
             }
@@ -7059,13 +7133,35 @@ static VkResult win32u_vkQueuePresentKHR( VkQueue client_queue, const VkPresentI
                                                         present_is_superseded( present_info, i ), can_release );
 
             prepared[prepared_count++] = swapchain->surface->client;
+            /* Neither is a window shown that the compositor keeps off screen, on
+             * another workspace for example, and the host waits for as long as it
+             * stays there: with a FIFO present, and with the first present in another
+             * mode that follows one. The driver knows when the compositor stopped
+             * taking the frames of the surface. */
+            if (show && can_release && (present_mode_waits_for_compositor( swapchain->present_mode ) ||
+                                        present_mode_waits_for_compositor( present_mode )))
+            {
+                if (client_surface_throttle_present( swapchain->surface->client,
+                                                     present_mode_waits_for_compositor( present_mode ) ))
+                    throttled[i] = TRUE;
+                else
+                {
+                    TRACE( "window %p is not on screen, discarding the frame of swapchain %p\n",
+                           swapchain->surface->hwnd, swapchain );
+                    show = FALSE;
+                }
+            }
             if (!show && can_release)
             {
                 WriteRelease( &swapchain->frame_discarded, TRUE );
+                swapchain_frame_released( swapchain, present_info, i );
                 hidden_indices[hidden_count++] = i;
                 continue;
             }
         }
+        /* The mode given with a present is that of the host swapchain from then on. */
+        swapchain->present_mode = present_mode;
+        if (InterlockedExchange( &swapchain->host_frames_missed, FALSE )) host_resumes = TRUE;
         swapchains[host_count] = swapchain->obj.host.swapchain;
         host_indices[host_count] = i;
         host_count++;
@@ -7147,6 +7243,7 @@ static VkResult win32u_vkQueuePresentKHR( VkQueue client_queue, const VkPresentI
                 image_indices[i] = present_info->pImageIndices[host_indices[i]];
             host_info.pImageIndices = image_indices;
 
+            if (host_resumes) device_restart_frame_pacing( device );
             pthread_mutex_lock( &producer_device_lock );
             res = device->p_vkQueuePresentKHR( queue->host.queue, &host_info );
             pthread_mutex_unlock( &producer_device_lock );
@@ -7270,6 +7367,11 @@ host_present_done:
         if (!ReadAcquire( &swapchain->frame_discarded ) &&
             (!swapchain->managed || !swapchain->managed->discard || swapchain_res >= VK_SUCCESS))
             client_surface_present( surface->client );
+        if (throttled[i])
+        {
+            client_surface_throttle_present_done( surface->client, swapchain_res >= VK_SUCCESS );
+            throttled[i] = FALSE;
+        }
 
         if (swapchain->managed) continue; /* managed already set its own result */
         if (swapchain_res < VK_SUCCESS) continue;
@@ -7313,6 +7415,13 @@ host_present_done:
     }
 
 failed:
+    /* presents that never got to the host */
+    for (uint32_t i = 0; throttled && i < client_present_info->swapchainCount; i++)
+    {
+        if (!throttled[i]) continue;
+        client_surface_throttle_present_done( swapchain_from_handle( client_present_info->pSwapchains[i] )->surface->client,
+                                              FALSE );
+    }
     for (uint32_t i = 0; i < prepared_count; i++) client_surface_finish_present( prepared[i] );
     mem_free( &pool );
     return res;

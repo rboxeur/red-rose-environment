@@ -424,6 +424,23 @@ void client_surface_finish_present( struct client_surface *surface )
     pthread_mutex_unlock( &surfaces_lock );
 }
 
+/* Asks the driver whether a frame that is about to be queued to the surface through host WSI should
+ * be discarded instead. The host waits for the compositor to take the previous frame when that one
+ * had a present mode that waits, and will wait for this one when wait is set, for as long as the
+ * compositor does not show the surface. The driver may wait for the previous frame itself, so this is
+ * called without the surfaces lock, by a caller that holds a reference to the surface. */
+BOOL client_surface_throttle_present( struct client_surface *surface, BOOL wait )
+{
+    if (!surface->funcs->throttle_present) return TRUE;
+    return surface->funcs->throttle_present( surface, wait );
+}
+
+/* Tells the driver whether the host took the frame that client_surface_throttle_present() let through. */
+void client_surface_throttle_present_done( struct client_surface *surface, BOOL queued )
+{
+    if (surface->funcs->throttle_present_done) surface->funcs->throttle_present_done( surface, queued );
+}
+
 void client_surface_update( struct client_surface *surface )
 {
     pthread_mutex_lock( &surfaces_lock );
@@ -558,6 +575,14 @@ BOOL is_desktop_window( HWND hwnd )
         if (LOWORD(thread_info->msg_window) == LOWORD(hwnd)) return TRUE;
     }
     return FALSE;
+}
+
+/* Check if window is the HWND_MESSAGE top parent, as far as this thread knows it. */
+static BOOL is_message_parent_window( HWND hwnd )
+{
+    struct ntuser_thread_info *thread_info = NtUserGetThreadInfo();
+
+    return thread_info->msg_window && hwnd == UlongToHandle( thread_info->msg_window );
 }
 
 /***********************************************************************
@@ -1058,7 +1083,7 @@ BOOL is_window_visible( HWND hwnd )
         for (i = 0; list[i+1]; i++)
             if (!(get_window_long( list[i], GWL_STYLE ) & WS_VISIBLE)) break;
         /* top message window isn't visible */
-        retval = !list[i+1];
+        retval = !list[i+1] && !is_message_parent_window( list[i] );
     }
     free( list );
     return retval;
@@ -1088,7 +1113,7 @@ BOOL is_window_drawable( HWND hwnd, BOOL icon )
             if ((get_window_long( list[i], GWL_STYLE ) & (WS_VISIBLE|WS_MINIMIZE)) != WS_VISIBLE)
                 break;
         /* top message window isn't visible */
-        retval = !list[i+1];
+        retval = !list[i+1] && !is_message_parent_window( list[i] );
     }
     free( list );
     return retval;
@@ -5322,6 +5347,15 @@ void update_window_state( HWND hwnd )
     set_thread_dpi_awareness_context( context );
 }
 
+/* whether a window is one of the message-only windows, which are no part of the desktop */
+static BOOL is_message_only_window( HWND hwnd )
+{
+    HWND message_parent = get_hwnd_message_parent();
+
+    while ((hwnd = NtUserGetAncestor( hwnd, GA_PARENT ))) if (hwnd == message_parent) return TRUE;
+    return FALSE;
+}
+
 /***********************************************************************
  *              show_window
  *
@@ -5456,7 +5490,12 @@ static BOOL show_window( HWND hwnd, INT cmd )
     }
     swp = new_swp;
 
-        if ((style & WS_CHILD) && (parent = NtUserGetAncestor( hwnd, GA_PARENT )) &&
+    /* A window without WS_CHILD gets its window position messages under an
+     * invisible parent too. A message-only window is not one of these: it has no
+     * place on the desktop, and positioning it would make it the foreground
+     * window (the main window of The Finals loses the foreground to one). */
+    if (((style & WS_CHILD) || is_message_only_window( hwnd )) &&
+        (parent = NtUserGetAncestor( hwnd, GA_PARENT )) &&
         !is_window_visible( parent ) && !(swp & SWP_STATECHANGED))
     {
         /* if parent is not visible simply toggle WS_VISIBLE and return */

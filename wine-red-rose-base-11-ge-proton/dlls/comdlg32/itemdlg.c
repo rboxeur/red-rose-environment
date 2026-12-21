@@ -155,6 +155,7 @@ typedef struct FileDialogImpl {
 
     BOOL ole_initialized;
     BOOL ofn_mode;
+    UINT initial_view_mode;
 
     HANDLE user_actctx;
 } FileDialogImpl;
@@ -835,8 +836,9 @@ static HRESULT on_default_action(FileDialogImpl *This)
             filter = fn_iter;
         }
 
-        if (open_action == ONOPEN_OPEN)
-            pidla[i] = SHSimpleIDListFromPath(canon_filename);
+        /* Not only for ONOPEN_OPEN: the folder chosen in a FOS_PICKFOLDERS dialog
+         * comes back as ONOPEN_BROWSE and is the result of the dialog. */
+        pidla[i] = SHSimpleIDListFromPath(canon_filename);
 
         if(psf_parent && !(open_action == ONOPEN_BROWSE))
             IShellFolder_Release(psf_parent);
@@ -2128,7 +2130,12 @@ static HRESULT init_explorerbrowser(FileDialogImpl *This)
 
     IExplorerBrowser_SetOptions(This->peb, EBO_SHOWFRAMES | EBO_NOBORDER);
 
-    hr = IExplorerBrowser_Initialize(This->peb, This->dlg_hwnd, &rc, NULL);
+    fos.ViewMode = COMDLG32_GetSavedViewMode(L"ItemDialogViewMode", FVM_DETAILS);
+    fos.fFlags = 0;
+    if(!(This->options & FOS_ALLOWMULTISELECT))
+        fos.fFlags |= FWF_SINGLESEL;
+
+    hr = IExplorerBrowser_Initialize(This->peb, This->dlg_hwnd, &rc, &fos);
     if(FAILED(hr))
     {
         ERR("Failed to initialize the ExplorerBrowser control.\n");
@@ -2139,13 +2146,6 @@ static HRESULT init_explorerbrowser(FileDialogImpl *This)
     hr = IExplorerBrowser_Advise(This->peb, &This->IExplorerBrowserEvents_iface, &This->ebevents_cookie);
     if(FAILED(hr))
         ERR("Advise (ExplorerBrowser) failed.\n");
-
-    /* Get previous options? */
-    fos.ViewMode = fos.fFlags = 0;
-    if(!(This->options & FOS_ALLOWMULTISELECT))
-        fos.fFlags |= FWF_SINGLESEL;
-
-    IExplorerBrowser_SetFolderSettings(This->peb, &fos);
 
     hr = IExplorerBrowser_QueryInterface(This->peb, &IID_IObjectWithSite, (void**)&client);
     if (hr == S_OK)
@@ -2227,6 +2227,36 @@ static void save_dialog_size(HWND hwnd, UINT dpi_x, UINT dpi_y)
     size[0] = (DWORD)cx;
     size[1] = (DWORD)cy;
     RegSetKeyValueW(HKEY_CURRENT_USER, filedlg_settings_key, L"ItemDialogSize", REG_BINARY, size, sizeof(size));
+}
+
+/* The folder view mode the user last picked, kept apart for the item dialog
+ * ("ItemDialogViewMode") and the Explorer-style dialog ("ClassicViewMode"). */
+static BOOL is_remembered_view_mode(DWORD mode)
+{
+    return mode == FVM_ICON || mode == FVM_SMALLICON || mode == FVM_LIST || mode == FVM_DETAILS;
+}
+
+UINT COMDLG32_GetSavedViewMode(const WCHAR *value_name, UINT default_mode)
+{
+    DWORD mode, size = sizeof(mode);
+    LSTATUS status;
+
+    status = RegGetValueW(HKEY_CURRENT_USER, filedlg_settings_key, value_name, RRF_RT_REG_DWORD,
+            NULL, &mode, &size);
+    if (!status && size == sizeof(mode) && is_remembered_view_mode(mode))
+        return mode;
+    return default_mode;
+}
+
+/* Only store a mode the user switched to while the dialog was open, so a
+ * dialog left alone never overwrites what another dialog saved meanwhile. */
+void COMDLG32_SaveViewMode(const WCHAR *value_name, UINT mode, UINT initial_mode)
+{
+    DWORD value = mode;
+
+    if (!is_remembered_view_mode(mode) || !initial_mode || mode == initial_mode)
+        return;
+    RegSetKeyValueW(HKEY_CURRENT_USER, filedlg_settings_key, value_name, REG_DWORD, &value, sizeof(value));
 }
 
 /* size a toolbar to its buttons */
@@ -2792,6 +2822,7 @@ static LRESULT on_wm_initdialog(HWND hwnd, LPARAM lParam)
             (HANDLE)SetWindowLongPtrW(dropdown_hwnd, GWLP_WNDPROC, (LONG_PTR)dropdown_subclass_proc));
     }
 
+    This->initial_view_mode = 0;
     ctrl_container_reparent(This, This->dlg_hwnd);
     init_explorerbrowser(This);
     init_filename_autocomplete(This);
@@ -2806,6 +2837,20 @@ static LRESULT on_wm_initdialog(HWND hwnd, LPARAM lParam)
 
     if ((hitem = GetDlgItem(This->dlg_hwnd, IDC_FILENAME)))
         SetFocus(hitem);
+
+    /* Taken last, so a view mode set by the application while the dialog
+     * initializes counts as the initial one and is not remembered. */
+    if (This->peb)
+    {
+        IFolderView *view;
+
+        if (SUCCEEDED(IExplorerBrowser_GetCurrentView(This->peb, &IID_IFolderView, (void **)&view)))
+        {
+            if (FAILED(IFolderView_GetCurrentViewMode(view, &This->initial_view_mode)))
+                This->initial_view_mode = 0;
+            IFolderView_Release(view);
+        }
+    }
 
     return FALSE;
 }
@@ -2836,6 +2881,15 @@ static LRESULT on_wm_destroy(FileDialogImpl *This)
 
     if(This->peb)
     {
+        IFolderView *view;
+        UINT mode;
+
+        if (SUCCEEDED(IExplorerBrowser_GetCurrentView(This->peb, &IID_IFolderView, (void **)&view)))
+        {
+            if (SUCCEEDED(IFolderView_GetCurrentViewMode(view, &mode)))
+                COMDLG32_SaveViewMode(L"ItemDialogViewMode", mode, This->initial_view_mode);
+            IFolderView_Release(view);
+        }
         IExplorerBrowser_Destroy(This->peb);
         IExplorerBrowser_Release(This->peb);
         This->peb = NULL;

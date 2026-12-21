@@ -1115,6 +1115,19 @@ static void keyboard_handle_leave(void *private, struct wl_keyboard *wl_keyboard
     release_all_keys(hwnd);
 
     foreground = NtUserGetForegroundWindow();
+    /* An activated window of another process composited by this one, such
+     * as AutoCAD's Dynamic Input box in Fusion, loses the focus with it. */
+    if (foreground && foreground != hwnd)
+    {
+        struct wayland_win_data *data;
+
+        if ((data = wayland_win_data_get(hwnd)))
+        {
+            if (data->wayland_surface && wayland_surface_has_owned_window(data->wayland_surface, foreground))
+                hwnd = foreground;
+            wayland_win_data_release(data);
+        }
+    }
     if (wayland_is_layer_menu_hwnd(hwnd))
         wayland_cancel_layer_menu(hwnd);
     else if (hwnd == foreground || wayland_is_menu_popup(hwnd))

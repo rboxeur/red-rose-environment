@@ -24,6 +24,8 @@
 
 #include "config.h"
 
+#include <math.h>
+
 #include "waylanddrv.h"
 #include "wine/debug.h"
 
@@ -68,6 +70,7 @@ static void touch_handle_down(void *private, struct wl_touch *wl_touch,
     struct wayland_surface *surface;
     double touch_x, touch_y;
     INPUT input = {0};
+    POINT pt;
     HWND hwnd;
 
     if (!wl_surface) return;
@@ -86,9 +89,20 @@ static void touch_handle_down(void *private, struct wl_touch *wl_touch,
                                   wl_fixed_to_double(y),
                                   &touch_x, &touch_y);
     point->xy = map_point_vscreen(touch_x, touch_y);
+    /* a window of another process composited here takes the whole sequence */
+    pt.x = lround(touch_x);
+    pt.y = lround(touch_y);
+    if (!(point->input_hwnd = wayland_surface_get_owned_window_at(surface, pt)))
+        point->input_hwnd = hwnd;
     wayland_win_data_release(data);
+    /* one whose process ended without telling: list the frames again */
+    if (point->input_hwnd != hwnd && !NtUserIsWindow(point->input_hwnd))
+    {
+        NtUserPostMessage(hwnd, WM_WAYLAND_DMABUF_FRAME, 0, 0);
+        point->input_hwnd = hwnd;
+    }
 
-    TRACE("hwnd=%p id=%d pos=(%lf,%lf)\n", hwnd, id, touch_x, touch_y);
+    TRACE("hwnd=%p input_hwnd=%p id=%d pos=(%lf,%lf)\n", hwnd, point->input_hwnd, id, touch_x, touch_y);
 
     input.type = INPUT_HARDWARE;
     input.hi.uMsg = WM_POINTERDOWN;
@@ -97,7 +111,7 @@ static void touch_handle_down(void *private, struct wl_touch *wl_touch,
                        POINTER_MESSAGE_FLAG_INCONTACT |
                        POINTER_MESSAGE_FLAG_NEW;
 
-    NtUserSendHardwareInput(hwnd, 0, &input, point->xy);
+    NtUserSendHardwareInput(point->input_hwnd, 0, &input, point->xy);
     wl_list_insert(&touch->touch_points, &point->link);
 
     return;
@@ -138,9 +152,9 @@ static void touch_handle_up(void *private, struct wl_touch *wl_touch,
     input.hi.wParamH = POINTER_MESSAGE_FLAG_INRANGE |
                        POINTER_MESSAGE_FLAG_INCONTACT;
 
-    TRACE("hwnd=%p id=%d\n", point->focused_hwnd, id);
+    TRACE("hwnd=%p id=%d\n", point->input_hwnd, id);
 
-    NtUserSendHardwareInput(point->focused_hwnd, 0, &input, point->xy);
+    NtUserSendHardwareInput(point->input_hwnd, 0, &input, point->xy);
     free(point);
 }
 
@@ -185,7 +199,7 @@ static void touch_handle_motion(void *private, struct wl_touch *wl_touch,
     input.hi.wParamH = POINTER_MESSAGE_FLAG_INRANGE |
                        POINTER_MESSAGE_FLAG_INCONTACT;
 
-    NtUserSendHardwareInput(point->focused_hwnd, 0, &input, point->xy);
+    NtUserSendHardwareInput(point->input_hwnd, 0, &input, point->xy);
 }
 
 static void touch_handle_frame(void *private, struct wl_touch *wl_touch) { }
@@ -207,7 +221,7 @@ static void touch_handle_cancel(void *private, struct wl_touch *wl_touch)
     {
         input.hi.wParamL = point->id;
 
-        NtUserSendHardwareInput(point->focused_hwnd, 0, &input, point->xy);
+        NtUserSendHardwareInput(point->input_hwnd, 0, &input, point->xy);
         wl_list_remove(&point->link);
         free(point);
     }

@@ -125,6 +125,23 @@ static HWND wayland_pointer_get_focused_hwnd(void)
     return hwnd;
 }
 
+/* The window pointer input goes to: a window of another process composited
+ * by the focused one where the pointer is, which the server's hit test, done
+ * among the focused window's children, wouldn't find, or the focused one. */
+static HWND wayland_pointer_get_input_hwnd(void)
+{
+    struct wayland_pointer *pointer = &process_wayland.pointer;
+    HWND hwnd;
+
+    pthread_mutex_lock(&pointer->mutex);
+    /* a locked pointer stays with the window that locked it, once any grab is over */
+    hwnd = pointer->input_hwnd && (pointer->buttons_down || !pointer->zwp_locked_pointer_v1) ?
+           pointer->input_hwnd : pointer->focused_hwnd;
+    pthread_mutex_unlock(&pointer->mutex);
+
+    return hwnd;
+}
+
 static void wayland_pointer_reset_frame(void)
 {
     struct wayland_pointer_frame *frame = &process_wayland.pointer.frame;
@@ -141,7 +158,7 @@ static void pointer_handle_motion_internal(wl_fixed_t sx, wl_fixed_t sy)
     struct wayland_pointer *pointer = &process_wayland.pointer;
     struct wayland_pointer_frame *frame = &pointer->frame;
     RECT *window_rect;
-    HWND hwnd;
+    HWND hwnd, input_hwnd;
     POINT screen = { wl_fixed_to_double(sx), wl_fixed_to_double(sy) };
     struct wayland_surface *surface;
     struct wayland_win_data *data;
@@ -166,6 +183,8 @@ static void pointer_handle_motion_internal(wl_fixed_t sx, wl_fixed_t sy)
     if (screen.y >= window_rect->bottom) screen.y = window_rect->bottom - 1;
     else if (screen.y < window_rect->top) screen.y = window_rect->top;
 
+    input_hwnd = wayland_surface_get_owned_window_at(surface, screen);
+
     wayland_win_data_release(data);
 
     pthread_mutex_lock(&pointer->mutex);
@@ -173,6 +192,7 @@ static void pointer_handle_motion_internal(wl_fixed_t sx, wl_fixed_t sy)
     frame->x = screen.x;
     frame->y = screen.y;
     frame->flags |= WAYLAND_POINTER_FRAME_ABSOLUTE;
+    if (pointer->focused_hwnd == hwnd && !pointer->buttons_down) pointer->input_hwnd = input_hwnd;
 
     pthread_mutex_unlock(&pointer->mutex);
 
@@ -213,6 +233,8 @@ static void pointer_handle_enter(void *data, struct wl_pointer *wl_pointer,
 
     pthread_mutex_lock(&pointer->mutex);
     pointer->focused_hwnd = hwnd;
+    pointer->input_hwnd = NULL;
+    pointer->buttons_down = 0;
     pointer->enter_serial = serial;
     pthread_mutex_unlock(&pointer->mutex);
 
@@ -242,6 +264,8 @@ static void pointer_handle_leave(void *data, struct wl_pointer *wl_pointer,
 
     pthread_mutex_lock(&pointer->mutex);
     pointer->focused_hwnd = NULL;
+    pointer->input_hwnd = NULL;
+    pointer->buttons_down = 0;
     pointer->enter_serial = 0;
     pthread_mutex_unlock(&pointer->mutex);
 }
@@ -252,11 +276,35 @@ static void pointer_handle_button(void *data, struct wl_pointer *wl_pointer,
 {
     struct wayland_pointer *pointer = &process_wayland.pointer;
     INPUT input = {0};
-    HWND hwnd;
+    HWND hwnd, input_hwnd, owned = NULL;
+    struct wayland_win_data *win_data;
+    BOOL grab;
+    POINT pt;
 
     InterlockedExchange(&process_wayland.input_serial, serial);
 
     if (!(hwnd = wayland_pointer_get_focused_hwnd())) return;
+
+    /* the first button down starts the grab: take the window under the
+     * pointer now, as it may have gone since the last motion */
+    pthread_mutex_lock(&pointer->mutex);
+    pt.x = pointer->frame.x;
+    pt.y = pointer->frame.y;
+    grab = state == WL_POINTER_BUTTON_STATE_PRESSED && !pointer->buttons_down &&
+           !pointer->zwp_locked_pointer_v1;
+    pthread_mutex_unlock(&pointer->mutex);
+    if (grab && (win_data = wayland_win_data_get(hwnd)))
+    {
+        if (win_data->wayland_surface)
+            owned = wayland_surface_get_owned_window_at(win_data->wayland_surface, pt);
+        wayland_win_data_release(win_data);
+    }
+    /* one whose process ended without telling: list the frames again */
+    if (owned && !NtUserIsWindow(owned))
+    {
+        NtUserPostMessage(hwnd, WM_WAYLAND_DMABUF_FRAME, 0, 0);
+        owned = NULL;
+    }
 
     input.type = INPUT_MOUSE;
 
@@ -289,12 +337,19 @@ static void pointer_handle_button(void *data, struct wl_pointer *wl_pointer,
         pointer->popup_serial = serial;
         pointer->popup_serial_hwnd = hwnd;
         pointer->popup_serial_time = wayland_time_ms();
+        if (!pointer->buttons_down && pointer->focused_hwnd == hwnd)
+            pointer->input_hwnd = grab ? owned : NULL;
+        pointer->buttons_down++;
     }
+    else if (pointer->buttons_down) pointer->buttons_down--;
+    /* a press and its release, and the moves between, go to the same window,
+     * so neither the host's capture nor the other window's is bypassed */
+    input_hwnd = pointer->focused_hwnd == hwnd && pointer->input_hwnd ? pointer->input_hwnd : hwnd;
     pthread_mutex_unlock(&pointer->mutex);
 
-    TRACE("hwnd=%p button=%#x state=%u\n", hwnd, button, state);
+    TRACE("hwnd=%p input_hwnd=%p button=%#x state=%u\n", hwnd, input_hwnd, button, state);
 
-    NtUserSendHardwareInput(hwnd, 0, &input, 0);
+    NtUserSendHardwareInput(input_hwnd, 0, &input, 0);
 }
 
 static void pointer_handle_axis(void *user_data, struct wl_pointer *wl_pointer,
@@ -331,7 +386,7 @@ static void pointer_handle_frame(void *data, struct wl_pointer *wl_pointer)
     struct wayland_pointer *pointer = &process_wayland.pointer;
     struct wayland_pointer_frame *frame = &pointer->frame;
 
-    if (!(hwnd = wayland_pointer_get_focused_hwnd())) return;
+    if (!(hwnd = wayland_pointer_get_input_hwnd())) return;
 
     TRACE("hwnd %p\n", hwnd);
 
@@ -573,6 +628,8 @@ void wayland_pointer_init(struct wl_pointer *wl_pointer)
     pthread_mutex_lock(&pointer->mutex);
     pointer->wl_pointer = wl_pointer;
     pointer->focused_hwnd = NULL;
+    pointer->input_hwnd = NULL;
+    pointer->buttons_down = 0;
     pointer->enter_serial = 0;
     if (process_wayland.zwp_relative_pointer_manager_v1)
     {
@@ -620,6 +677,8 @@ void wayland_pointer_deinit(void)
     wl_pointer_release(pointer->wl_pointer);
     pointer->wl_pointer = NULL;
     pointer->focused_hwnd = NULL;
+    pointer->input_hwnd = NULL;
+    pointer->buttons_down = 0;
     pointer->enter_serial = 0;
     pthread_mutex_unlock(&pointer->mutex);
 }

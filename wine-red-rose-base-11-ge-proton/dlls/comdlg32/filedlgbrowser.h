@@ -94,6 +94,7 @@ typedef struct
 
     BOOL ole_initialized;
     LPITEMIDLIST places[5];
+    UINT initial_view_mode;
 } FileOpenDlgInfos;
 
 BOOL FILEDLG95_ShowItemDialog(FileOpenDlgInfos *info, BOOL save, BOOL *ret);

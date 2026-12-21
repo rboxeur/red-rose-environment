@@ -316,8 +316,12 @@ enum hwnd_dmabuf_status
 
 #define HWND_DMABUF_FRAME_OPENED          0x00000001
 #define HWND_DMABUF_FRAME_GDI_OVERLAY     0x00000002
+/* GDI frames of a window composited by its owner, another process's toplevel. */
+#define HWND_DMABUF_FRAME_OWNED           0x00000004
 
 #define HWND_DMABUF_CHANNEL_GDI_OVERLAY   0x00000001
+/* With GDI_OVERLAY: the frames are for the owner's process to composite. */
+#define HWND_DMABUF_CHANNEL_OWNER_HOST    0x00000002
 
 typedef struct
 {

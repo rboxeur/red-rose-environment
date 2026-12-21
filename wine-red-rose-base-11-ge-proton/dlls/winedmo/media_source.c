@@ -325,6 +325,7 @@ struct source_async_command
             struct media_stream *stream;
             IUnknown *token;
             UINT generation;
+            BOOL after_start; /* Made while a start was queued: takes the generation once that start is done. */
         } request_sample;
     } u;
 };
@@ -339,6 +340,7 @@ struct media_source
     IMFAsyncCallback async_commands_callback;
     LONG ref;
     DWORD async_commands_queue;
+    LONG pending_starts; /* IMFMediaSource::Start() calls not processed yet. */
     IMFMediaEventQueue *event_queue;
     IMFByteStream *byte_stream;
 
@@ -353,6 +355,8 @@ struct media_source
     bool has_duration;
     bool is_network;
     bool is_rtsp;
+    bool is_rtmp;
+    bool is_http_stream;
 
     struct winedmo_demuxer demuxer;
     struct
@@ -429,6 +433,17 @@ static inline struct source_async_command *impl_from_async_command_IUnknown(IUnk
 }
 
 static HRESULT media_stream_send_eos(struct media_source *source, struct media_stream *stream);
+
+/* Streams without a supported format are not exposed, so the slot of a stream
+ * in source->streams differs from its demuxer index after a skipped stream. */
+static UINT media_source_stream_slot(struct media_source *source, UINT stream_index)
+{
+    UINT i;
+
+    for (i = 0; i < source->stream_count; ++i)
+        if (source->streams[i]->stream_index == stream_index) return i;
+    return source->stream_count;
+}
 
 static BOOL media_source_stream_queues_full(struct media_source *source)
 {
@@ -907,6 +922,7 @@ static HRESULT media_source_start(struct media_source *source, IMFPresentationDe
         IMFStreamDescriptor *stream_descriptor;
         BOOL selected;
         DWORD id;
+        UINT slot;
 
         if (FAILED(hr = IMFPresentationDescriptor_GetStreamDescriptorByIndex(descriptor, i,
                 &selected, &stream_descriptor)))
@@ -915,10 +931,10 @@ static HRESULT media_source_start(struct media_source *source, IMFPresentationDe
         {
             if (FAILED(hr = IMFStreamDescriptor_GetStreamIdentifier(stream_descriptor, &id)))
                 WARN("Failed to get stream descriptor id, hr %#lx\n", hr);
-            else if (id >= source->stream_count)
+            else if ((slot = media_source_stream_slot(source, id)) >= source->stream_count)
                 WARN("Invalid stream descriptor id %lu, hr %#lx\n", id, hr);
             else if (selected)
-                IMFStreamDescriptor_AddRef((descriptors[id] = stream_descriptor));
+                IMFStreamDescriptor_AddRef((descriptors[slot] = stream_descriptor));
 
             IMFStreamDescriptor_Release(stream_descriptor);
         }
@@ -1285,7 +1301,7 @@ static DWORD CALLBACK source_demux_thread(void *arg)
             continue;
         }
 
-        if (stream_idx >= source->stream_count)
+        if ((stream_idx = media_source_stream_slot(source, stream_idx)) >= source->stream_count)
         {
             IMediaBuffer_Release(&sbuf->IMediaBuffer_iface);
             continue;
@@ -1374,6 +1390,7 @@ static HRESULT WINAPI source_async_commands_Invoke(IMFAsyncCallback *iface, IMFA
 
             if (FAILED(hr = media_source_start(source, descriptor, &format, &position)))
                 WARN("Failed to start source %p, hr %#lx\n", source, hr);
+            --source->pending_starts;
             break;
         }
         case SOURCE_ASYNC_PAUSE:
@@ -1385,7 +1402,16 @@ static HRESULT WINAPI source_async_commands_Invoke(IMFAsyncCallback *iface, IMFA
                 WARN("Failed to stop source %p, hr %#lx\n", source, hr);
             break;
         case SOURCE_ASYNC_REQUEST_SAMPLE:
-            if (source->state == SOURCE_PAUSED)
+            if (command->u.request_sample.after_start)
+            {
+                /* The start this request was made after is done: the request is for the position
+                 * it set. Waiting for the packet still happens on the standard queue. */
+                command->u.request_sample.after_start = FALSE;
+                command->u.request_sample.generation = command->u.request_sample.stream->seek_generation;
+                if (FAILED(hr = MFPutWorkItem(MFASYNC_CALLBACK_QUEUE_STANDARD, &source->async_commands_callback, state)))
+                    WARN("Could not enqueue sample request, hr %#lx\n", hr);
+            }
+            else if (source->state == SOURCE_PAUSED)
                 enqueue_token(command->u.request_sample.stream, command->u.request_sample.token);
             else if (command->u.request_sample.generation != command->u.request_sample.stream->seek_generation)
                 TRACE("Dropping sample request made before a seek.\n");
@@ -1582,11 +1608,20 @@ static HRESULT WINAPI media_stream_RequestSample(IMFMediaStream *iface, IUnknown
             command->u.request_sample.token = token;
             command->u.request_sample.generation = stream->seek_generation;
 
+            /* A request made after IMFMediaSource::Start() is for the position that start sets,
+             * also when the start has not been processed yet. With the generation of this moment
+             * it would count as made before the seek and be dropped, and the caller would wait
+             * for a sample that never comes (Unity's video player, which seeks and reads right
+             * away, gave up after 15 seconds). Such a request goes through the command queue,
+             * behind the start, and takes the generation there. */
+            if ((command->u.request_sample.after_start = !!source->pending_starts))
+                hr = MFPutWorkItem(source->async_commands_queue, &source->async_commands_callback, op);
             /* SOURCE_ASYNC_REQUEST_SAMPLE may block waiting for demuxed packets.
              * Use the standard MF queue so per-stream sample waits are not
              * serialized behind each other on the source's private command queue. */
-            hr = MFPutWorkItem(MFASYNC_CALLBACK_QUEUE_STANDARD,
-                    &source->async_commands_callback, op);
+            else
+                hr = MFPutWorkItem(MFASYNC_CALLBACK_QUEUE_STANDARD,
+                        &source->async_commands_callback, op);
             IUnknown_Release(op);
         }
     }
@@ -2034,7 +2069,10 @@ static HRESULT WINAPI media_source_GetCharacteristics(IMFMediaSource *iface, DWO
     {
         *characteristics = MFMEDIASOURCE_CAN_PAUSE;
         if (source->has_duration) *characteristics |= MFMEDIASOURCE_CAN_SEEK;
-        if (source->is_rtsp && !source->has_duration) *characteristics |= MFMEDIASOURCE_IS_LIVE;
+        /* A network stream without a duration is live: RTSP, RTMP, or an endless HTTP stream such
+         * as MPEG-TS. Live HLS is left out, the media engine reports it with a zero duration. */
+        if ((source->is_rtsp || source->is_rtmp || source->is_http_stream) && !source->has_duration)
+            *characteristics |= MFMEDIASOURCE_IS_LIVE;
     }
 
     LeaveCriticalSection(&source->cs);
@@ -2100,7 +2138,8 @@ static HRESULT WINAPI media_source_Start(IMFMediaSource *iface, IMFPresentationD
         command->u.start.format = time_format ? *time_format : GUID_NULL;
         PropVariantCopy(&command->u.start.position, position);
 
-        hr = MFPutWorkItem(source->async_commands_queue, &source->async_commands_callback, op);
+        if (SUCCEEDED(hr = MFPutWorkItem(source->async_commands_queue, &source->async_commands_callback, op)))
+            ++source->pending_starts;
         IUnknown_Release(op);
     }
 
@@ -2295,11 +2334,19 @@ static HRESULT media_source_create(struct object_context *context, IMFMediaSourc
             || !wcsnicmp(context->url, L"https://", 8)
             || !wcsnicmp(context->url, L"rtsp://", 7)
             || !wcsnicmp(context->url, L"rtspt://", 8)
-            || !wcsnicmp(context->url, L"rtspu://", 8));
+            || !wcsnicmp(context->url, L"rtspu://", 8)
+            || !wcsnicmp(context->url, L"rtmp://", 7)
+            || !wcsnicmp(context->url, L"rtmps://", 8));
     object->is_rtsp = context->url &&
         (!wcsnicmp(context->url, L"rtsp://", 7)
         || !wcsnicmp(context->url, L"rtspt://", 8)
         || !wcsnicmp(context->url, L"rtspu://", 8));
+    /* Not a Media Foundation protocol, see is_rtmp_url() in unix_demuxer.c. */
+    object->is_rtmp = context->url &&
+        (!wcsnicmp(context->url, L"rtmp://", 7)
+        || !wcsnicmp(context->url, L"rtmps://", 8));
+    object->is_http_stream = object->is_network && !object->is_rtsp && !object->is_rtmp
+            && !wcsstr(context->url, L".m3u8");
     object->rate = 1.0f;
     InitializeCriticalSectionEx(&object->cs, 0, RTL_CRITICAL_SECTION_FLAG_FORCE_DEBUG_INFO);
     object->cs.DebugInfo->Spare[0] = (DWORD_PTR)(__FILE__ ": cs");

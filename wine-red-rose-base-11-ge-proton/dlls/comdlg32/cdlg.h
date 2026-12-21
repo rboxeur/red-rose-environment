@@ -181,6 +181,8 @@ int COMDLG32_SplitFileNames(LPWSTR lpstrEdit, UINT nStrLen, LPWSTR *lpstrFileLis
 void FILEDLG95_OnOpenMessage(HWND hwnd, int idCaption, int idText);
 void FILEDLG95_MRU_load_filename(LPWSTR stored_path);
 void FILEDLG95_MRU_save_filename(LPCWSTR filename);
+UINT COMDLG32_GetSavedViewMode(const WCHAR *value_name, UINT default_mode);
+void COMDLG32_SaveViewMode(const WCHAR *value_name, UINT mode, UINT initial_mode);
 void COMDLG32_FileNameAutoComplete(HWND control, PCIDLIST_ABSOLUTE folder, BOOL dirs_only);
 void COMDLG32_FileNameAutoCompleteFolder(HWND control, PCIDLIST_ABSOLUTE folder);
 

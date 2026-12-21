@@ -21,6 +21,7 @@
 enum hwnd_dmabuf_wake_flags
 {
     HWND_DMABUF_WAKE_REANNOUNCE = 0x00000001,
+    HWND_DMABUF_WAKE_OWNED_GONE = 0x00000002, /* lparam: owned window no longer sent to it */
 };
 
 /* DRM fourcc values carried in hwnd_dmabuf_frame_desc_t.fourcc when
@@ -138,6 +139,7 @@ static inline enum hwnd_dmabuf_status wine_hwnd_dmabuf_get_channel( HWND hwnd, H
 }
 
 static inline enum hwnd_dmabuf_status wine_hwnd_dmabuf_get_gdi_overlay_channel( HWND hwnd,
+                                                                                unsigned int flags,
                                                                                 HANDLE *channel_handle )
 {
     enum hwnd_dmabuf_status status = HWND_DMABUF_INVALID_ARGS;
@@ -148,7 +150,7 @@ static inline enum hwnd_dmabuf_status wine_hwnd_dmabuf_get_gdi_overlay_channel( 
     SERVER_START_REQ( hwnd_dmabuf_get_channel )
     {
         req->hwnd = wine_server_user_handle( hwnd );
-        req->flags = HWND_DMABUF_CHANNEL_GDI_OVERLAY;
+        req->flags = HWND_DMABUF_CHANNEL_GDI_OVERLAY | (flags & HWND_DMABUF_CHANNEL_OWNER_HOST);
         if (!wine_server_call_err( req ))
         {
             status = reply->status;

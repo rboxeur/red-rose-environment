@@ -74,6 +74,7 @@ struct wayland_gdi_overlay_producer
     HRGN region;
     HRGN pending_region;
     BOOL lost, slots_created;
+    HWND host;  /* owner compositing the frames, see wayland_window_surface_set_external_host() */
     struct wayland_gdi_overlay_slot slots[GDI_OVERLAY_RING_SIZE];
 };
 
@@ -84,6 +85,7 @@ struct wayland_window_surface
     struct wayland_gdi_overlay_producer gdi_overlay;
     BOOL layered;
     BOOL occlusion_clipped;
+    HWND external_host;
 };
 
 static LONGLONG volatile gdi_overlay_next_producer_id;
@@ -224,7 +226,8 @@ static BOOL wayland_gdi_overlay_ensure_channel(HWND hwnd, struct wayland_gdi_ove
     if (producer->lost) return FALSE;
     if (producer->channel_fd >= 0) return TRUE;
 
-    if (wine_hwnd_dmabuf_get_gdi_overlay_channel(hwnd, &handle) != HWND_DMABUF_OK || !handle)
+    if (wine_hwnd_dmabuf_get_gdi_overlay_channel(hwnd, producer->host ? HWND_DMABUF_CHANNEL_OWNER_HOST : 0,
+                                                 &handle) != HWND_DMABUF_OK || !handle)
     {
         producer->lost = TRUE;
         TRACE("gdi_overlay hwnd=%p failed to open producer channel\n", hwnd);
@@ -1044,6 +1047,42 @@ static void clear_pixel_region(struct wayland_shm_buffer *buffer, HRGN region)
     free(rgndata);
 }
 
+/* Give the pixels of a region the constant alpha of a layered window,
+ * premultiplied as wl_shm wants them. The window's own alpha bits are not
+ * used: it isn't drawn with per-pixel alpha. */
+static void apply_global_alpha(struct wayland_shm_buffer *buffer, HRGN region, BYTE alpha)
+{
+    RGNDATA *rgndata = get_region_data(region);
+    RECT buffer_rect = {0, 0, buffer->width, buffer->height};
+    RECT *rgn_rect, *rgn_rect_end;
+
+    if (!rgndata) return;
+
+    rgn_rect = (RECT *)rgndata->Buffer;
+    rgn_rect_end = rgn_rect + rgndata->rdh.nCount;
+
+    for (; rgn_rect < rgn_rect_end; rgn_rect++)
+    {
+        RECT rect;
+        int x, y;
+
+        if (!intersect_rect(&rect, rgn_rect, &buffer_rect)) continue;
+
+        for (y = rect.top; y < rect.bottom; y++)
+        {
+            UINT32 *pixel = (UINT32 *)buffer->map_data + (size_t)y * buffer->width;
+
+            for (x = rect.left; x < rect.right; x++)
+                pixel[x] = (UINT32)alpha << 24 |
+                           ((pixel[x] >> 16 & 0xff) * alpha / 255) << 16 |
+                           ((pixel[x] >> 8 & 0xff) * alpha / 255) << 8 |
+                           (pixel[x] & 0xff) * alpha / 255;
+        }
+    }
+
+    free(rgndata);
+}
+
 static void wayland_shm_buffer_clear_outside_clip(struct wayland_shm_buffer *buffer,
                                                   const RECT *dirty, HRGN clip_region)
 {
@@ -1176,7 +1215,30 @@ static BOOL wayland_window_surface_flush(struct window_surface *window_surface, 
     HRGN gdi_over_region, gdi_over_paint_region;
     HRGN copy_from_window_region = NULL;
     HRGN self_paint_clip = NULL, clip_region = window_surface->clip_region;
+    HWND external_host = ReadPointerAcquire((void *const volatile *)&wws->external_host);
+    HRGN host_region = NULL;
+    const RECT *overlay_dirty;
     uint32_t buffer_format;
+    BYTE global_alpha = 0xff;
+
+    /* The whole window goes to a new owner over a channel opened for it. */
+    if (wws->gdi_overlay.host != external_host)
+    {
+        if (wws->gdi_overlay.channel_fd >= 0)
+        {
+            wayland_gdi_overlay_close_channel(window_surface->hwnd, &wws->gdi_overlay);
+            /* the previous owner no longer lists the window */
+            if (wws->gdi_overlay.host)
+                NtUserPostMessage(wws->gdi_overlay.host, WM_WAYLAND_DMABUF_FRAME,
+                                  HWND_DMABUF_WAKE_OWNED_GONE, (LPARAM)window_surface->hwnd);
+        }
+        wayland_gdi_overlay_destroy_slots(&wws->gdi_overlay);
+        wayland_gdi_overlay_clear_region(&wws->gdi_overlay);
+        wws->gdi_overlay.lost = FALSE;
+        wws->gdi_overlay.host = external_host;
+    }
+    /* a channel that failed to open is retried while the window is hosted */
+    else if (external_host) wws->gdi_overlay.lost = FALSE;
 
     if (!window_surface->app_painted_full && !window_surface->app_painted_region)
     {
@@ -1215,7 +1277,14 @@ static BOOL wayland_window_surface_flush(struct window_surface *window_surface, 
         clip_region = self_paint_clip;
     }
 
-    buffer_format = (shape_bits || wws->occlusion_clipped || wws->layered) ?
+    /* The constant alpha of a layered window, such as the overlay Qt dims a
+     * window with under a modal dialog, goes in the pixels where the
+     * compositor can't apply it (mutter): the window was opaque, black. */
+    if (!wws->layered && !process_wayland.wp_alpha_modifier_v1 && window_surface->alpha_bits != ~0u)
+        global_alpha = window_surface->alpha_bits >> 24;
+
+    buffer_format = (shape_bits || wws->occlusion_clipped || wws->layered || external_host ||
+                     global_alpha != 0xff) ?
                     WL_SHM_FORMAT_ARGB8888 : WL_SHM_FORMAT_XRGB8888;
     if (wws->wayland_buffer_queue->format != buffer_format)
     {
@@ -1271,7 +1340,8 @@ static BOOL wayland_window_surface_flush(struct window_surface *window_surface, 
     }
 
     wayland_shm_buffer_copy_data(shm_buffer, color_bits, &surface_rect, copy_from_window_region,
-                                 (shape_bits || wws->occlusion_clipped) && !wws->layered);
+                                 (shape_bits || wws->occlusion_clipped || external_host) && !wws->layered);
+    if (global_alpha != 0xff) apply_global_alpha(shm_buffer, copy_from_window_region, global_alpha);
     if (shape_bits) wayland_shm_buffer_copy_shape(shm_buffer, rect, shape_info, shape_bits);
 
     gdi_over_region = window_surface->gdi_over_producer_region;
@@ -1283,11 +1353,31 @@ static BOOL wayland_window_surface_flush(struct window_surface *window_surface, 
         gdi_over_region = merged_gdi_over_region;
     }
 
-    overlay_flushed = wayland_gdi_overlay_update(window_surface->hwnd, &wws->gdi_overlay, shm_buffer, dirty,
-                                                 gdi_over_region, gdi_over_paint_region);
+    overlay_dirty = dirty;
+    if (external_host)
+    {
+        /* an owner of another process composites the whole window from these frames */
+        if ((host_region = NtGdiCreateRectRgn(0, 0, surface_rect.right, surface_rect.bottom)))
+            gdi_over_region = gdi_over_paint_region = host_region;
+        /* new slots for an owner start from the whole window, not just this paint */
+        if (!wws->gdi_overlay.slots_created) overlay_dirty = &surface_rect;
+    }
+    overlay_flushed = wayland_gdi_overlay_update(window_surface->hwnd, &wws->gdi_overlay, shm_buffer,
+                                                 overlay_dirty, gdi_over_region, gdi_over_paint_region);
+    /* An owner gone without telling, as with its process, maybe holding all
+     * slots so nothing could be published: get a surface back. That update
+     * finds no owner, so it doesn't come here again. A live owner is woken
+     * for published frames only, not on each retry while its slots are full. */
+    if (external_host && overlay_flushed && wws->gdi_overlay.channel_fd >= 0)
+    {
+        if (!NtUserPostMessage(external_host, WM_WAYLAND_DMABUF_FRAME, 0, 0))
+            NtUserPostMessage(window_surface->hwnd, WM_WINE_UPDATEWINDOWSTATE, 0, 0);
+    }
+    else if (external_host && !overlay_flushed && !NtUserIsWindow(external_host))
+        NtUserPostMessage(window_surface->hwnd, WM_WINE_UPDATEWINDOWSTATE, 0, 0);
     /* Child overlays and same-window GDI both take precedence over native pixels. */
     content_over_producer = wws->gdi_overlay.slots_created || window_surface->self_painted_region;
-    if (wws->occlusion_clipped)
+    if (wws->occlusion_clipped && !external_host)
         wayland_shm_buffer_clear_outside_clip(shm_buffer, dirty, clip_region);
 
     NtGdiSetRectRgn(shm_buffer->damage_region, 0, 0, 0, 0);
@@ -1303,6 +1393,7 @@ static BOOL wayland_window_surface_flush(struct window_surface *window_surface, 
     wl_display_flush(process_wayland.wl_display);
 
 done:
+    if (host_region) NtGdiDeleteObjectApp(host_region);
     if (self_paint_clip) NtGdiDeleteObjectApp(self_paint_clip);
     if (merged_gdi_over_region && merged_gdi_over_region != window_surface->gdi_over_producer_region &&
         merged_gdi_over_region != occluded_region)
@@ -1397,4 +1488,19 @@ BOOL WAYLAND_CreateWindowSurface(HWND hwnd, BOOL layered, const RECT *surface_re
 
     wayland_win_data_release(data);
     return TRUE;
+}
+
+/***********************************************************************
+ *           wayland_window_surface_set_external_host
+ *
+ * Send the window's pixels to host, the owner toplevel of another process
+ * that composites them, or stop with NULL.
+ */
+void wayland_window_surface_set_external_host(struct window_surface *window_surface, HWND host)
+{
+    struct wayland_window_surface *wws;
+
+    if (!window_surface || window_surface->funcs != &wayland_window_surface_funcs) return;
+    wws = wayland_window_surface_cast(window_surface);
+    InterlockedExchangePointer((void **)&wws->external_host, host);
 }

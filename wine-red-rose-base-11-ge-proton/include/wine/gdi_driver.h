@@ -269,6 +269,14 @@ struct client_surface_funcs
     /* the present that prepare_present was called for is over, whether or not the frame was presented
      * and whether or not the surface is still attached to a window, called from render thread */
     void (*finish_present)( struct client_surface *surface );
+    /* a swapchain is about to queue a frame to the surface through host WSI, where the host waits for
+     * the compositor to take the previous frame: that one, this one (wait is set then) or both have a
+     * present mode that waits, called from render thread without locks; returning FALSE discards the
+     * frame instead, which the caller made sure is possible */
+    BOOL (*throttle_present)( struct client_surface *surface, BOOL wait );
+    /* the present that throttle_present returned TRUE for is over, queued when the host took the
+     * frame, called from render thread without locks */
+    void (*throttle_present_done)( struct client_surface *surface, BOOL queued );
 };
 
 struct client_surface
@@ -300,6 +308,8 @@ W32KAPI void client_surface_deactivate( struct client_surface *surface, BOOL nat
 W32KAPI void client_surface_present( struct client_surface *surface );
 W32KAPI BOOL client_surface_prepare_present( struct client_surface *surface, BOOL superseded, BOOL discardable );
 W32KAPI void client_surface_finish_present( struct client_surface *surface );
+W32KAPI BOOL client_surface_throttle_present( struct client_surface *surface, BOOL wait );
+W32KAPI void client_surface_throttle_present_done( struct client_surface *surface, BOOL queued );
 W32KAPI void client_surface_update( struct client_surface *surface );
 W32KAPI void update_client_surfaces( HWND hwnd );
 W32KAPI void detach_client_surfaces( HWND hwnd );

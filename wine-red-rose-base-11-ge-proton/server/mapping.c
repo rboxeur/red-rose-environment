@@ -1081,7 +1081,9 @@ static unsigned int get_image_params( struct mapping *mapping, file_pos_t file_s
     if (mapping->image.alignment & page_mask)
         mapping->image.image_flags |= IMAGE_FLAGS_ImageMappedFlat;
     else if ((mapping->image.dll_charact & IMAGE_DLLCHARACTERISTICS_DYNAMIC_BASE) &&
-             has_relocs && !(clr_va && clr_size))
+             (has_relocs || (mapping->image.contains_code &&
+                             (mapping->image.image_charact & IMAGE_FILE_DLL))) &&
+             !(clr_va && clr_size))
         mapping->image.image_flags |= IMAGE_FLAGS_ImageDynamicallyRelocated;
 
     align_mask = max( mapping->image.alignment - 1, page_mask );

@@ -40,6 +40,7 @@ struct stream
 {
     AVBSFContext *filter;
     BOOL eos;
+    BOOL unused_variant; /* of an HLS variant that is not played */
     BOOL vc1_asf_startcode_fallback;
     INT64 timestamp_base;
     BOOL timestamp_base_set;
@@ -59,6 +60,7 @@ struct demuxer
     INT64 timestamp_base;
     BOOL direct_url;
     BOOL nonseekable;
+    struct hls_playlist *hls_playlist; /* the playlist FFmpeg reads when one HLS variant is chosen before the open */
 
     AVPacket *last_packet; /* last read packet */
     struct stream *last_stream; /* last read packet stream */
@@ -820,6 +822,421 @@ static BOOL is_http_hls_url( const char *url )
     return !!strstr( url, ".m3u8" ) || !!strstr( url, "/hls_playlist/" );
 }
 
+/* Variants above this are only played when the playlist has nothing smaller. */
+#define HLS_MAX_VIDEO_LINES 1080
+
+struct hls_variant
+{
+    BOOL video;
+    BOOL h264;
+    BOOL audio;
+    BOOL common_audio;
+    int lines;
+    INT64 bitrate;
+};
+
+static void get_hls_variant( const AVFormatContext *ctx, const AVProgram *program, struct hls_variant *variant )
+{
+    const AVDictionaryEntry *entry;
+    UINT i;
+
+    memset( variant, 0, sizeof(*variant) );
+    if ((entry = av_dict_get( program->metadata, "variant_bitrate", NULL, 0 )))
+        variant->bitrate = strtoll( entry->value, NULL, 10 );
+
+    for (i = 0; i < program->nb_stream_indexes; i++)
+    {
+        const AVCodecParameters *par;
+        int lines;
+
+        if (program->stream_index[i] >= ctx->nb_streams) continue;
+        par = ctx->streams[program->stream_index[i]]->codecpar;
+        if (par->codec_type == AVMEDIA_TYPE_AUDIO)
+        {
+            variant->audio = TRUE;
+            if (par->codec_id == AV_CODEC_ID_AAC || par->codec_id == AV_CODEC_ID_MP3) variant->common_audio = TRUE;
+        }
+        if (par->codec_type != AVMEDIA_TYPE_VIDEO) continue;
+
+        /* The shorter side, so that upright video counts like its rotated form. */
+        lines = par->width > 0 && par->height > 0 ? min( par->width, par->height ) : 0;
+        if (variant->video && lines <= variant->lines) continue;
+        variant->video = TRUE;
+        variant->h264 = par->codec_id == AV_CODEC_ID_H264;
+        variant->lines = lines;
+    }
+}
+
+/* Whether a variant is a better choice than one listed before it. */
+static BOOL hls_variant_is_better( const struct hls_variant *a, const struct hls_variant *b )
+{
+    BOOL a_fits = a->lines <= HLS_MAX_VIDEO_LINES, b_fits = b->lines <= HLS_MAX_VIDEO_LINES;
+
+    if (a->video != b->video) return a->video;
+    /* Apple's example streams repeat their video in variants with AC-3 and
+     * E-AC-3 audio, for which a source reader finds no decoder here. */
+    if ((!a->audio || a->common_audio) != (!b->audio || b->common_audio)) return !a->audio || a->common_audio;
+    if (a_fits != b_fits) return a_fits;
+    if (a->lines != b->lines) return a_fits ? a->lines > b->lines : a->lines < b->lines;
+    if (a->h264 != b->h264) return a->h264;
+    return a->bitrate > b->bitrate;
+}
+
+/* A multivariant HLS playlist offers the same content in several qualities.
+ * FFmpeg's HLS demuxer makes a program of each variant and downloads the
+ * segments of all of them, unless their streams are discarded. All of their
+ * streams were exposed, and the first video stream was the one played,
+ * whichever quality the playlist happened to list first.
+ *
+ * Play one variant: one with AAC or MP3 audio if there is any, the largest
+ * video of up to 1080 lines, H.264 before other codecs of the same size, then
+ * the highest bitrate. FFmpeg does not switch between variants by itself, so
+ * the choice is made once. The streams of the other variants are discarded,
+ * which stops their download, and are not exposed. */
+static void demuxer_select_hls_variant( struct demuxer *demuxer )
+{
+    AVFormatContext *ctx = demuxer->ctx;
+    const AVProgram *program = NULL;
+    struct hls_variant best = {0}, variant;
+    UINT i, j, unused = 0;
+
+    if (ctx->nb_programs < 2) return;
+
+    for (i = 0; i < ctx->nb_programs; i++)
+    {
+        if (!ctx->programs[i]->nb_stream_indexes) continue;
+        get_hls_variant( ctx, ctx->programs[i], &variant );
+        if (program && !hls_variant_is_better( &variant, &best )) continue;
+        program = ctx->programs[i];
+        best = variant;
+    }
+    if (!program) return;
+
+    for (i = 0; i < ctx->nb_streams; i++)
+    {
+        for (j = 0; j < program->nb_stream_indexes; j++)
+            if (program->stream_index[j] == i) break;
+        if (j < program->nb_stream_indexes) continue;
+
+        ctx->streams[i]->discard = AVDISCARD_ALL;
+        demuxer->streams[i].unused_variant = TRUE;
+        unused++;
+    }
+
+    TRACE( "Playing variant %d of %u: %d lines, %s, %d kbit/s, %u of %u streams unused.\n", program->id,
+           ctx->nb_programs, best.lines, best.video ? (best.h264 ? "H.264" : "other codec") : "no video",
+           (int)(best.bitrate / 1000), unused, ctx->nb_streams );
+}
+
+/* A multivariant playlist reduced to one variant, and the request it came from. */
+struct hls_playlist
+{
+    AVIOContext *pb;
+    AVIOContext *source;
+    char *data;
+    int size;
+    int position;
+};
+
+static int hls_playlist_read( void *opaque, uint8_t *buffer, int size )
+{
+    struct hls_playlist *playlist = opaque;
+
+    if (playlist->position >= playlist->size) return AVERROR_EOF;
+    size = min( size, playlist->size - playlist->position );
+    memcpy( buffer, playlist->data + playlist->position, size );
+    playlist->position += size;
+    return size;
+}
+
+static void *hls_playlist_child_next( void *obj, void *prev )
+{
+    struct hls_playlist *playlist = ((AVIOContext *)obj)->opaque;
+    return prev ? NULL : playlist->source;
+}
+
+/* FFmpeg's HLS demuxer asks the AVIOContext of the playlist for its location
+ * after redirects, and for the cookies and other HTTP options that the requests
+ * for the variants inherit. It finds them on the request the playlist came from. */
+static const AVClass hls_playlist_class =
+{
+    .class_name = "winedmo HLS playlist",
+    .item_name = av_default_item_name,
+    .version = LIBAVUTIL_VERSION_INT,
+    .child_next = hls_playlist_child_next,
+};
+
+static void hls_playlist_destroy( struct hls_playlist **playlist )
+{
+    if (!*playlist) return;
+    if ((*playlist)->pb) av_freep( &(*playlist)->pb->buffer );
+    avio_context_free( &(*playlist)->pb );
+    avio_closep( &(*playlist)->source );
+    free( (*playlist)->data );
+    free( *playlist );
+    *playlist = NULL;
+}
+
+/* Copies the value of one attribute from the attribute list of a playlist tag. */
+static BOOL get_hls_attribute( const char *list, const char *name, char *value, size_t size )
+{
+    size_t name_len = strlen( name ), key_len, len;
+    const char *key, *start;
+
+    while (*list)
+    {
+        key = list + strspn( list, " \t," );
+        key_len = strcspn( key, "=," );
+        list = key + key_len;
+        if (*list != '=') continue;
+        if (*++list == '"')
+        {
+            start = ++list;
+            len = strcspn( start, "\"" );
+            list = start + len;
+            if (*list) list++;
+        }
+        else
+        {
+            start = list;
+            len = strcspn( start, "," );
+            list = start + len;
+        }
+        if (key_len != name_len || strncmp( key, name, name_len )) continue;
+        len = min( len, size - 1 );
+        memcpy( value, start, len );
+        value[len] = 0;
+        return TRUE;
+    }
+    return FALSE;
+}
+
+/* Describes a variant from the attributes of its EXT-X-STREAM-INF tag, as
+ * get_hls_variant() does from its streams. Returns FALSE when the attributes
+ * do not tell what get_hls_variant() would find. */
+static BOOL get_hls_variant_from_attributes( const char *attributes, struct hls_variant *variant )
+{
+    static const char *const video_codecs[] = {"hvc1", "hev1", "dvh1", "dvhe", "vp09", "vp08", "av01"};
+    static const char *const audio_codecs[] = {"ac-3", "ec-3", "opus", "fLaC", "alac"};
+    static const char *const text_codecs[] = {"stpp", "wvtt"};
+    BOOL video_codec = FALSE, known;
+    int width = 0, height = 0;
+    char value[256], *codec, *next;
+    UINT i;
+
+    memset( variant, 0, sizeof(*variant) );
+    if (get_hls_attribute( attributes, "BANDWIDTH", value, sizeof(value) ))
+        variant->bitrate = strtoll( value, NULL, 10 );
+    if (get_hls_attribute( attributes, "RESOLUTION", value, sizeof(value) )
+        && sscanf( value, "%dx%d", &width, &height ) == 2 && width > 0 && height > 0)
+    {
+        variant->video = TRUE;
+        variant->lines = min( width, height );
+    }
+
+    if (!get_hls_attribute( attributes, "CODECS", value, sizeof(value) )) return FALSE;
+    for (codec = value; codec; codec = next)
+    {
+        if ((next = strchr( codec, ',' ))) *next++ = 0;
+        codec += strspn( codec, " \t" );
+        if (!*codec) continue;
+
+        if (!strncmp( codec, "avc1", 4 ) || !strncmp( codec, "avc3", 4 ))
+        {
+            video_codec = variant->h264 = TRUE;
+            continue;
+        }
+        if (!strncmp( codec, "mp4a", 4 ))
+        {
+            /* mp4a.40.x is AAC or MP3; mp4a.a5, mp4a.a6 and mp4a.a9 are AC-3, E-AC-3 and DTS. */
+            variant->audio = TRUE;
+            if (av_strncasecmp( codec, "mp4a.a", 6 )) variant->common_audio = TRUE;
+            continue;
+        }
+        for (i = 0, known = FALSE; !known && i < ARRAY_SIZE(video_codecs); i++)
+            if (!strncmp( codec, video_codecs[i], 4 )) known = video_codec = TRUE;
+        for (i = 0; !known && i < ARRAY_SIZE(audio_codecs); i++)
+            if (!strncmp( codec, audio_codecs[i], 4 )) known = variant->audio = TRUE;
+        for (i = 0; !known && i < ARRAY_SIZE(text_codecs); i++)
+            if (!strncmp( codec, text_codecs[i], 4 )) known = TRUE;
+        if (!known) return FALSE;
+    }
+
+    /* A video codec needs its size, and a size without a video codec is no use. */
+    return video_codec == variant->video;
+}
+
+/* Returns a multivariant playlist reduced to the variant that
+ * demuxer_select_hls_variant() would choose, with the renditions of its
+ * groups. Returns NULL for any other playlist, and when a variant is not
+ * described well enough by its tag to make that choice. */
+static char *reduce_hls_playlist( const char *data, struct hls_variant *chosen )
+{
+    char *copy, *out = NULL, *p, *next, **lines = NULL, groups[3][256] = {{0}}, value[256];
+    UINT i, count = 0, capacity = 1, variants = 0, best_line = 0;
+    struct hls_variant variant;
+    BOOL skip_uri = FALSE;
+    size_t len;
+
+    if (strncmp( data, "#EXTM3U", 7 )) return NULL;
+    if (!(copy = strdup( data ))) return NULL;
+    for (p = copy; *p; p++) if (*p == '\n') capacity++;
+    if (!(lines = calloc( capacity, sizeof(*lines) ))) goto done;
+    for (p = copy; p; p = next)
+    {
+        if ((next = strchr( p, '\n' ))) *next++ = 0;
+        if ((len = strlen( p )) && p[len - 1] == '\r') p[len - 1] = 0;
+        lines[count++] = p;
+    }
+
+    for (i = 0; i < count; i++)
+    {
+        if (!strncmp( lines[i], "#EXTINF:", 8 )) goto done; /* a media playlist */
+        if (strncmp( lines[i], "#EXT-X-STREAM-INF:", 18 )) continue;
+        if (!get_hls_variant_from_attributes( lines[i] + 18, &variant )) goto done;
+        if (variants++ && !hls_variant_is_better( &variant, chosen )) continue;
+        *chosen = variant;
+        best_line = i;
+    }
+    if (variants < 2) goto done;
+
+    get_hls_attribute( lines[best_line] + 18, "AUDIO", groups[0], sizeof(groups[0]) );
+    get_hls_attribute( lines[best_line] + 18, "VIDEO", groups[1], sizeof(groups[1]) );
+    get_hls_attribute( lines[best_line] + 18, "SUBTITLES", groups[2], sizeof(groups[2]) );
+
+    if (!(out = malloc( strlen( data ) + 2 ))) goto done;
+    for (i = 0, p = out; i < count; i++)
+    {
+        const char *line = lines[i];
+
+        if (!strncmp( line, "#EXT-X-STREAM-INF:", 18 ))
+        {
+            /* The address of a variant is the next line that is not a tag. */
+            if ((skip_uri = i != best_line)) continue;
+        }
+        else if (!strncmp( line, "#EXT-X-MEDIA:", 13 ))
+        {
+            if (!get_hls_attribute( line + 13, "GROUP-ID", value, sizeof(value) ) || !value[0]) continue;
+            if (strcmp( value, groups[0] ) && strcmp( value, groups[1] ) && strcmp( value, groups[2] )) continue;
+        }
+        else if (line[0] && line[0] != '#' && skip_uri)
+        {
+            skip_uri = FALSE;
+            continue;
+        }
+        len = strlen( line );
+        memcpy( p, line, len );
+        p += len;
+        *p++ = '\n';
+    }
+    *p = 0;
+
+    TRACE( "Opening one of %u variants: %d lines, %s, %d kbit/s.\n", variants, chosen->lines,
+           chosen->video ? (chosen->h264 ? "H.264" : "other codec") : "no video", (int)(chosen->bitrate / 1000) );
+
+done:
+    free( lines );
+    free( copy );
+    return out;
+}
+
+/* FFmpeg's HLS demuxer requests the playlist of every variant and renditions
+ * group of a multivariant playlist when it is opened, and then the start of
+ * the first segment of each, one after the other, before
+ * demuxer_select_hls_variant() can discard all but one of them. A YouTube
+ * manifest lists 16 variants and took 5 to 10 seconds to open that way.
+ *
+ * When the tags of the playlist describe every variant, make the same choice
+ * from them and let FFmpeg read a playlist that lists only that variant.
+ *
+ * The playlist is then read from memory, with these differences to FFmpeg
+ * requesting it: cookies that a later response sets are not sent with the
+ * requests after it (the HLS demuxer does not track them when the input is not
+ * its own), and a playlist that is not reduced is requested a second time. */
+static struct hls_playlist *hls_playlist_create( const char *url, AVDictionary *options, struct hls_variant *variant )
+{
+    static const int max_size = 1 << 20, buffer_size = 4096;
+    struct hls_playlist *playlist;
+    AVDictionary *tmp = NULL;
+    uint8_t *buffer;
+    char *data = NULL;
+    int ret, size = 0;
+
+    if (!(playlist = calloc( 1, sizeof(*playlist) ))) return NULL;
+
+    av_dict_copy( &tmp, options, 0 );
+    ret = avio_open2( &playlist->source, url, AVIO_FLAG_READ, NULL, &tmp );
+    av_dict_free( &tmp );
+    if (ret < 0) goto failed;
+
+    if (!(data = malloc( max_size + 1 ))) goto failed;
+    while (size < max_size && (ret = avio_read( playlist->source, (uint8_t *)data + size, max_size - size )) > 0)
+        size += ret;
+    if (size == max_size || (ret < 0 && ret != AVERROR_EOF)) goto failed;
+    data[size] = 0;
+    if (strlen( data ) != size) goto failed;
+
+    if (!(playlist->data = reduce_hls_playlist( data, variant ))) goto failed;
+    playlist->size = strlen( playlist->data );
+    free( data );
+    data = NULL;
+
+    if (!(buffer = av_malloc( buffer_size ))) goto failed;
+    if (!(playlist->pb = avio_alloc_context( buffer, buffer_size, 0, playlist, hls_playlist_read, NULL, NULL )))
+    {
+        av_free( buffer );
+        goto failed;
+    }
+    playlist->pb->av_class = &hls_playlist_class;
+    return playlist;
+
+failed:
+    free( data );
+    hls_playlist_destroy( &playlist );
+    return NULL;
+}
+
+static BOOL context_has_video( const AVFormatContext *ctx )
+{
+    UINT i;
+
+    for (i = 0; i < ctx->nb_streams; i++)
+        if (ctx->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_VIDEO) return TRUE;
+    return FALSE;
+}
+
+/* Opens the chosen variant of a multivariant playlist. Fails when the playlist
+ * is not reduced or the variant does not open; the context is then left as
+ * avformat_open_input() leaves it, for the whole playlist to be opened. */
+static int demuxer_open_hls_variant( struct demuxer *demuxer, const char *url, const AVInputFormat *format,
+                                     AVDictionary *options )
+{
+    struct hls_variant variant;
+    AVDictionary *tmp = NULL;
+    int ret;
+
+    if (!(demuxer->hls_playlist = hls_playlist_create( url, options, &variant ))) return AVERROR(ENOSYS);
+
+    av_dict_copy( &tmp, options, 0 );
+    demuxer->ctx->pb = demuxer->hls_playlist->pb;
+    ret = avformat_open_input( &demuxer->ctx, url, format, &tmp );
+    av_dict_free( &tmp );
+    if (ret >= 0 && variant.video && !context_has_video( demuxer->ctx ))
+    {
+        avformat_close_input( &demuxer->ctx );
+        ret = AVERROR_STREAM_NOT_FOUND;
+    }
+    if (ret < 0)
+    {
+        WARN( "Failed to open the chosen HLS variant, error %s, opening all of them.\n", debugstr_averr(ret) );
+        hls_playlist_destroy( &demuxer->hls_playlist );
+        return ret;
+    }
+
+    avio_closep( &demuxer->hls_playlist->source );
+    return 0;
+}
+
 static BOOL is_http_progressive_url( const char *url )
 {
     if (!is_http_url( url )) return FALSE;
@@ -833,17 +1250,25 @@ static BOOL is_rtsp_url( const char *url )
             || av_stristart( url, "rtspu://", NULL ));
 }
 
+/* RTMP is not a Media Foundation protocol: Microsoft's documentation does not list it, and
+ * such a URL is expected to fail on Windows with MF_E_UNSUPPORTED_SCHEME, as it did here
+ * before. It is supported as an extension because FFmpeg plays it and applications that
+ * also run on other platforms hand such URLs to the media engine (VRChat video players). */
+static BOOL is_rtmp_url( const char *url )
+{
+    return url && (av_stristart( url, "rtmp://", NULL ) || av_stristart( url, "rtmps://", NULL ));
+}
+
 static void demuxer_free_context( struct demuxer *demuxer )
 {
-    if (!demuxer->ctx) return;
-
-    if (demuxer->direct_url) avformat_close_input( &demuxer->ctx );
-    else
+    if (demuxer->ctx && demuxer->direct_url) avformat_close_input( &demuxer->ctx );
+    else if (demuxer->ctx)
     {
         avio_context_free( &demuxer->ctx->pb );
         avformat_free_context( demuxer->ctx );
         demuxer->ctx = NULL;
     }
+    hls_playlist_destroy( &demuxer->hls_playlist );
 }
 
 NTSTATUS demuxer_create( void *arg )
@@ -868,9 +1293,10 @@ NTSTATUS demuxer_create( void *arg )
     demuxer->timestamp_base = AV_NOPTS_VALUE;
 
     if (!(demuxer->ctx = avformat_alloc_context())) goto failed;
-    if (is_http_url( params->url ) || is_rtsp_url( params->url ))
+    if (is_http_url( params->url ) || is_rtsp_url( params->url ) || is_rtmp_url( params->url ))
     {
         BOOL hls = is_http_hls_url( params->url ), rtsp = is_rtsp_url( params->url );
+        BOOL rtmp = is_rtmp_url( params->url );
         BOOL progressive = is_http_progressive_url( params->url );
         AVDictionary *options = NULL;
         const AVInputFormat *input_format = hls ? av_find_input_format( "hls" ) : NULL;
@@ -887,13 +1313,15 @@ NTSTATUS demuxer_create( void *arg )
             /* FFmpeg accepts rtsp:// plus an explicit transport option. */
             memmove( url + 4, url + 5, strlen( url + 5 ) + 1 );
         }
-        if (!rtsp)
+        if (rtmp) av_dict_set( &options, "protocol_whitelist", "rtmp,rtmps,tcp,tls", 0 );
+        else if (!rtsp)
         {
             /* HTTP HLS segments need not have media filename extensions. Probe
              * their contents, but never allow remote playlists to open local files. */
             av_dict_set( &options, "protocol_whitelist", "http,https,tls,rtp,tcp,udp,crypto,httpproxy,data", 0 );
             av_dict_set( &options, "extension_picky", "0", 0 );
         }
+        /* The timeout option of the rtmp protocol makes it listen for a connection instead. */
         if (rtsp) av_dict_set( &options, "timeout", "15000000", 0 );
         else if (!hls) av_dict_set( &options, "rw_timeout", "15000000", 0 );
         if (progressive)
@@ -905,7 +1333,8 @@ NTSTATUS demuxer_create( void *arg )
             av_dict_set( &options, "reconnect_delay_max", "5", 0 );
         }
 
-        ret = avformat_open_input( &demuxer->ctx, url, input_format, &options );
+        ret = hls && !progressive ? demuxer_open_hls_variant( demuxer, url, input_format, options ) : AVERROR(ENOSYS);
+        if (ret < 0) ret = avformat_open_input( &demuxer->ctx, url, input_format, &options );
         if (!rtsp && ret == AVERROR_HTTP_FORBIDDEN && !av_dict_get( options, "user_agent", NULL, 0 ))
         {
             WARN( "HTTP source returned 403, retrying with the legacy media user agent.\n" );
@@ -928,7 +1357,7 @@ NTSTATUS demuxer_create( void *arg )
                 !(demuxer->ctx->pb->seekable & AVIO_SEEKABLE_NORMAL) ||
                 avio_size( demuxer->ctx->pb ) < 0 || get_context_duration( demuxer->ctx ) <= 0))
             demuxer->nonseekable = TRUE;
-        else if (!hls && get_context_duration( demuxer->ctx ) == AV_NOPTS_VALUE && (rtsp ||
+        else if (!hls && get_context_duration( demuxer->ctx ) == AV_NOPTS_VALUE && (rtsp || rtmp ||
                 (demuxer->ctx->pb && !(demuxer->ctx->pb->seekable & AVIO_SEEKABLE_NORMAL)
                 && avio_size( demuxer->ctx->pb ) < 0)))
             demuxer->nonseekable = TRUE;
@@ -970,6 +1399,7 @@ NTSTATUS demuxer_create( void *arg )
     }
     if (!(demuxer->streams = calloc( demuxer->ctx->nb_streams, sizeof(*demuxer->streams) ))) goto failed;
     if (demuxer_create_streams( demuxer )) goto failed;
+    if (demuxer->direct_url && strstr( format->name, "hls" )) demuxer_select_hls_variant( demuxer );
 
     params->demuxer.handle = (UINT_PTR)demuxer;
     params->stream_count = demuxer->ctx->nb_streams;
@@ -1061,6 +1491,12 @@ static NTSTATUS demuxer_filter_packet( struct demuxer *demuxer, AVPacket **packe
         {
             if (demuxer->ctx->iformat && strstr( demuxer->ctx->iformat->name, "mp4" ) &&
                     ((*packet)->flags & AV_PKT_FLAG_DISCARD))
+            {
+                av_packet_free( packet );
+                continue;
+            }
+            /* Read before the playlist of an unused variant was closed. */
+            if (demuxer->streams[(*packet)->stream_index].unused_variant)
             {
                 av_packet_free( packet );
                 continue;
@@ -1253,6 +1689,8 @@ NTSTATUS demuxer_stream_type( void *arg )
     AVRational fps;
 
     TRACE( "demuxer %p, stream %u, stream %p, index %u\n", demuxer, params->stream, stream, stream->index );
+    /* The caller does not expose a stream without a type. */
+    if (demuxer->streams[params->stream].unused_variant) return STATUS_NOT_SUPPORTED;
     if (par->codec_type == AVMEDIA_TYPE_VIDEO)
     {
         AVRational guessed = av_guess_frame_rate( demuxer->ctx, stream, NULL );

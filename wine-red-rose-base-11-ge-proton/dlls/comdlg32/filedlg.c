@@ -1484,6 +1484,16 @@ INT_PTR CALLBACK FileOpenDlgProc95(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM l
          if(fodInfos->ofnInfos->Flags & OFN_EXPLORER)
              SendCustomDlgNotificationMessage(hwnd,CDN_SELCHANGE);
 
+         /* taken at the end of WM_INITDIALOG after all hook notifications have
+          * run, so a view mode set by the hook is not saved as the user's choice */
+         if (fodInfos->Shell.FOIShellView)
+         {
+             FOLDERSETTINGS settings;
+
+             if (SUCCEEDED(IShellView_GetCurrentInfo(fodInfos->Shell.FOIShellView, &settings)))
+                 fodInfos->initial_view_mode = settings.ViewMode;
+         }
+
          return 0;
        }
     case WM_SIZE:
@@ -3068,7 +3078,7 @@ static LRESULT FILEDLG95_SHELL_Init(HWND hwnd)
      fodInfos->ShellInfos.folderSettings.fFlags |= FWF_SINGLESEL;
   }
   fodInfos->ShellInfos.folderSettings.fFlags |= FWF_AUTOARRANGE | FWF_ALIGNLEFT;
-  fodInfos->ShellInfos.folderSettings.ViewMode = FVM_LIST;
+  fodInfos->ShellInfos.folderSettings.ViewMode = COMDLG32_GetSavedViewMode(L"ClassicViewMode", FVM_LIST);
 
   /* Construct the IShellBrowser interface */
   fodInfos->Shell.FOIShellBrowser = IShellBrowserImpl_Construct(hwnd);
@@ -3145,8 +3155,13 @@ static void FILEDLG95_SHELL_Clean(HWND hwnd)
     /* clean Shell interfaces */
     if (fodInfos->Shell.FOIShellView)
     {
+      FOLDERSETTINGS settings;
+
+      if (SUCCEEDED(IShellView_GetCurrentInfo(fodInfos->Shell.FOIShellView, &settings)))
+        COMDLG32_SaveViewMode(L"ClassicViewMode", settings.ViewMode, fodInfos->initial_view_mode);
       IShellView_DestroyViewWindow(fodInfos->Shell.FOIShellView);
       IShellView_Release(fodInfos->Shell.FOIShellView);
+      fodInfos->Shell.FOIShellView = NULL;
     }
     if (fodInfos->Shell.FOIShellFolder)
       IShellFolder_Release(fodInfos->Shell.FOIShellFolder);

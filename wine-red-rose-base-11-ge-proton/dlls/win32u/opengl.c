@@ -911,7 +911,7 @@ static void blit_framebuffer_surface( struct framebuffer_surface *surface )
 static void framebuffer_surface_flush( struct opengl_drawable *drawable, UINT flags )
 {
     struct framebuffer_surface *surface = framebuffer_from_opengl_drawable( drawable );
-    UINT interval;
+    UINT interval, target_flags;
 
     TRACE( "%s, flags %#x\n", debugstr_opengl_drawable( drawable ), flags );
 
@@ -921,7 +921,11 @@ static void framebuffer_surface_flush( struct opengl_drawable *drawable, UINT fl
     if (flags & GL_FLUSH_PRESENT) drawable->interval = 0;
     interval = drawable->interval;
 
-    opengl_drawable_flush( surface->target, interval, flags & ~GL_FLUSH_PRESENT );
+    /* front buffer drawing is presented with a swap of the target: drivers
+     * that have no front buffer limit how often they swap for that */
+    target_flags = flags & ~GL_FLUSH_PRESENT;
+    if (flags & GL_FLUSH_PRESENT) target_flags |= GL_FLUSH_FORCE_SWAP;
+    opengl_drawable_flush( surface->target, interval, target_flags );
     if (flags & GL_FLUSH_PRESENT)
     {
         blit_framebuffer_surface( surface );
@@ -1492,12 +1496,18 @@ typedef void (*steam_overlay_opengl_dispatch_func)( int, int, unsigned int, unsi
 typedef int (*steam_overlay_opengl_map_rect_func)( int monitor_x, int monitor_y,
                                                    unsigned int monitor_width, unsigned int monitor_height,
                                                    int *x, int *y, unsigned int *width, unsigned int *height );
+typedef int (*steam_overlay_opengl_inline_func)(void);
+typedef int (*steam_overlay_opengl_present_func)( void *context, int x, int y,
+                                                  unsigned int raw_width, unsigned int raw_height,
+                                                  unsigned int width, unsigned int height );
 static void *steam_overlay_opengl_handle;
 static void *steam_overlay_opengl_display;
 static BOOL steam_overlay_opengl_attached;
 static steam_overlay_opengl_attach_func steam_overlay_opengl_attach;
 static steam_overlay_opengl_dispatch_func steam_overlay_opengl_dispatch_func_ptr;
 static steam_overlay_opengl_map_rect_func steam_overlay_opengl_map_rect;
+static steam_overlay_opengl_present_func steam_overlay_opengl_present_func_ptr;
+static steam_overlay_opengl_inline_func steam_overlay_opengl_inline;
 
 static BOOL steam_overlay_opengl_enabled(void)
 {
@@ -1535,14 +1545,89 @@ static BOOL load_steam_overlay_opengl_bridge(void)
     /* optional, older bridges place the overlay in raw coordinates */
     steam_overlay_opengl_map_rect = (steam_overlay_opengl_map_rect_func)dlsym(
         steam_overlay_opengl_handle, "ge_overlay_external_wayland_map_rect" );
+    /* optional, older bridges only show the overlay in a window of their own */
+    steam_overlay_opengl_present_func_ptr = (steam_overlay_opengl_present_func)dlsym(
+        steam_overlay_opengl_handle, "ge_overlay_external_wayland_present" );
+    /* optional, tells whether the bridge is going to use it */
+    steam_overlay_opengl_inline = (steam_overlay_opengl_inline_func)dlsym(
+        steam_overlay_opengl_handle, "ge_overlay_external_wayland_inline_opengl" );
 
     TRACE( "Loaded lsteamclient native overlay bridge for OpenGL.\n" );
     return TRUE;
 }
 
+/* Steam draws its overlay, and takes its screenshots, in the swap of the
+ * frame. Let it do that on the frame the game has just finished, where the
+ * bridge supports it: the back buffer of this drawable has to be the one the
+ * current context draws to. Steam lays the overlay out from the viewport. */
+static void steam_overlay_opengl_present( struct opengl_drawable *drawable, HWND toplevel,
+                                          RECT client, UINT dpi )
+{
+    struct wgl_context *ctx = NtCurrentTeb()->glContext;
+    const struct opengl_funcs *funcs = &display_funcs;
+    const struct egl_platform *egl = &display_egl;
+    EGLint width = 0, height = 0;
+    GLint draw_fbo = 0, read_fbo = 0;
+    struct window_rects rects;
+    GLint viewport_int[4];
+    GLfloat viewport[4];
+    EGLContext context;
+    RECT visible;
+    BOOL scaled;
+
+    if (!steam_overlay_opengl_present_func_ptr || !ctx || !drawable->surface) return;
+    if (!(context = funcs->p_eglGetCurrentContext())) return;
+    if (funcs->p_eglGetCurrentSurface( EGL_DRAW ) != drawable->surface) return;
+    if (!funcs->p_eglQuerySurface( egl->display, drawable->surface, EGL_WIDTH, &width ) ||
+        !funcs->p_eglQuerySurface( egl->display, drawable->surface, EGL_HEIGHT, &height ) ||
+        width <= 0 || height <= 0)
+        return;
+
+    /* the toplevel surface gets the pointer, it starts at the visible rect,
+     * which is the whole monitor for a fullscreen window */
+    visible = client;
+    if (toplevel && get_window_rects( toplevel, COORDS_SCREEN, &rects, dpi ))
+        visible = map_window_rects_virt_to_raw( rects, dpi ).visible;
+
+    if (ctx->has_GL_ARB_viewport_array)
+    {
+        funcs->p_glGetFloati_v( GL_VIEWPORT, 0, viewport );
+        funcs->p_glViewportIndexedf( 0, 0, 0, width, height );
+    }
+    else
+    {
+        funcs->p_glGetIntegerv( GL_VIEWPORT, viewport_int );
+        funcs->p_glViewport( 0, 0, width, height );
+    }
+
+    /* with the fullscreen hack the frame has been scaled into the default
+     * framebuffer, and the one that the game draws to is bound again */
+    if ((scaled = ctx->draw && ctx->draw->funcs == &framebuffer_surface_funcs))
+    {
+        funcs->p_glGetIntegerv( GL_DRAW_FRAMEBUFFER_BINDING, &draw_fbo );
+        funcs->p_glGetIntegerv( GL_READ_FRAMEBUFFER_BINDING, &read_fbo );
+        funcs->p_glBindFramebuffer( GL_FRAMEBUFFER, 0 );
+    }
+
+    steam_overlay_opengl_present_func_ptr( context, client.left - visible.left, client.top - visible.top,
+                                           max( client.right - client.left, 1 ),
+                                           max( client.bottom - client.top, 1 ), width, height );
+
+    if (scaled)
+    {
+        funcs->p_glBindFramebuffer( GL_DRAW_FRAMEBUFFER, draw_fbo );
+        funcs->p_glBindFramebuffer( GL_READ_FRAMEBUFFER, read_fbo );
+    }
+
+    if (ctx->has_GL_ARB_viewport_array)
+        funcs->p_glViewportIndexedf( 0, viewport[0], viewport[1], viewport[2], viewport[3] );
+    else
+        funcs->p_glViewport( viewport_int[0], viewport_int[1], viewport_int[2], viewport_int[3] );
+}
+
 static void steam_overlay_opengl_dispatch( struct opengl_drawable *drawable )
 {
-    RECT rect, virtual_rect, monitor_rect, window_rect;
+    RECT rect, client_rect, virtual_rect, monitor_rect, window_rect;
     MONITORINFO monitor_info = {.cbSize = sizeof(monitor_info)};
     HMONITOR monitor;
     HWND hwnd, toplevel;
@@ -1553,10 +1638,13 @@ static void steam_overlay_opengl_dispatch( struct opengl_drawable *drawable )
     if (!steam_overlay_opengl_dispatch_func_ptr ||
         !(hwnd = drawable->client->hwnd))
         return;
+    /* the fullscreen hack scales the frame into its target and swaps that */
+    if (drawable->funcs == &framebuffer_surface_funcs) return;
 
     dpi = get_thread_dpi();
     if (!get_client_rect_rel( hwnd, COORDS_SCREEN, &rect, dpi )) return;
     rect = map_rect_virt_to_raw( rect, dpi );
+    client_rect = rect;
 
     /* A fullscreen window in an emulated display mode keeps its aspect ratio
      * with a pillarbox or letterbox; cover the whole monitor, as the overlay
@@ -1598,12 +1686,29 @@ static void steam_overlay_opengl_dispatch( struct opengl_drawable *drawable )
     }
 
     steam_overlay_opengl_dispatch_func_ptr( x, y, width, height );
+    steam_overlay_opengl_present( drawable, toplevel, client_rect, dpi );
+}
+
+/* Steam's overlay library takes the dlsym() calls of the process, and does
+ * not pass them on to the other preloaded libraries that hook it. MangoHud is
+ * one: it hands out its EGL functions from there, and does not get to. It used
+ * to draw in the swap of the bridge's overlay window instead. Where Steam
+ * draws into the frame of the game there is no such window, so take the EGL
+ * functions from the first library in the search order that offers them, as
+ * a program linked to libEGL does. Not where the overlay window is used: such
+ * a library would then draw in both. */
+static void *steam_overlay_opengl_egl_hook(void)
+{
+    if (!load_steam_overlay_opengl_bridge()) return NULL;
+    if (!steam_overlay_opengl_inline || !steam_overlay_opengl_inline()) return NULL;
+    return dlsym( RTLD_DEFAULT, "eglGetProcAddress" );
 }
 
 static BOOL egl_init( const struct opengl_driver_funcs **driver_funcs )
 {
     struct opengl_funcs *funcs = &display_funcs;
     const char *extensions, *env;
+    void *hook;
 
     if (!(env = getenv( "WINE_USE_EGL" )) || !atoi( env ))
     {
@@ -1626,6 +1731,12 @@ static BOOL egl_init( const struct opengl_driver_funcs **driver_funcs )
     LOAD_FUNCPTR( eglGetProcAddress );
     LOAD_FUNCPTR( eglQueryString );
 #undef LOAD_FUNCPTR
+
+    if ((hook = steam_overlay_opengl_egl_hook()) && hook != funcs->p_eglGetProcAddress)
+    {
+        TRACE( "Using the preloaded eglGetProcAddress %p instead of %p\n", hook, funcs->p_eglGetProcAddress );
+        funcs->p_eglGetProcAddress = hook;
+    }
 
     if (!(extensions = funcs->p_eglQueryString( EGL_NO_DISPLAY, EGL_EXTENSIONS )))
     {
@@ -4114,7 +4225,10 @@ static void display_funcs_init(void)
     struct egl_platform *egl, *next;
     UINT status;
 
-    const char *env = getenv( "WINE_DISABLE_FULLSCREEN_HACK" );
+    /* the launcher turns the hack off for the Wayland driver, and the OpenGL
+     * one on again where it wants it */
+    const char *env = getenv( "WINE_DISABLE_OPENGL_FULLSCREEN_HACK" );
+    if (!env) env = getenv( "WINE_DISABLE_FULLSCREEN_HACK" );
     fshack_enabled = !env || !atoi( env );
 
     if (egl_init( &driver_funcs )) TRACE( "Initialized EGL library\n" );

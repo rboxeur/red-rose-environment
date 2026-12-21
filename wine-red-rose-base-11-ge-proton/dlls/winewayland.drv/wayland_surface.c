@@ -29,6 +29,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <sys/socket.h>
 #include <errno.h>
@@ -253,6 +254,14 @@ enum wayland_hwnd_dmabuf_consumer_state
     WAYLAND_HWNDDMABUF_CONSUMER_SUSPENDED,
 };
 
+struct wayland_hwnd_dmabuf_geometry
+{
+    double source_x, source_y;
+    double source_width, source_height;
+    int x, y;
+    int width, height;
+};
+
 struct wayland_hwnd_dmabuf_surface
 {
     struct wl_list link;
@@ -272,6 +281,17 @@ struct wayland_hwnd_dmabuf_surface
     BOOL logged_first_import;
     BOOL seen;
     BOOL gdi_overlay;
+    /* GDI frames of a window of another process owned by the host */
+    BOOL owned;
+    BOOL owned_geometry_valid;
+    struct wayland_hwnd_dmabuf_geometry owned_geometry;
+    struct wl_surface *owned_anchor; /* surface it was last placed relative to */
+    UINT owned_order;                /* position in the frame list, topmost first */
+    RECT owned_rect;                 /* window rect, in the host's window.rect coordinates */
+    BOOL owned_transparent;          /* layered and WS_EX_TRANSPARENT: input goes through it */
+    struct wp_alpha_modifier_surface_v1 *owned_alpha_modifier; /* its LWA_ALPHA */
+    uint32_t owned_alpha;
+    BOOL owned_gone;                 /* no longer sent here, see wayland_surface_drop_owned_window() */
     BOOL direct;
     BOOL linked;
     BOOL sliced;
@@ -865,6 +885,7 @@ static void wayland_hwnd_dmabuf_surface_destroy(struct wayland_hwnd_dmabuf_surfa
     if (surface->parent && surface->parent->direct_dmabuf_surface == surface)
         surface->parent->direct_dmabuf_surface = NULL;
     if (surface->linked) wl_list_remove(&surface->link);
+    if (surface->owned_alpha_modifier) wp_alpha_modifier_surface_v1_destroy(surface->owned_alpha_modifier);
     if (surface->wl_subsurface) wl_subsurface_destroy(surface->wl_subsurface);
     if (!surface->direct && surface->wp_viewport) wp_viewport_destroy(surface->wp_viewport);
     if (!surface->direct && surface->wl_surface) wl_surface_destroy(surface->wl_surface);
@@ -1426,6 +1447,8 @@ static void wayland_surface_clear_input_state(struct wayland_surface *surface)
     if (process_wayland.pointer.focused_hwnd == surface->hwnd)
     {
         process_wayland.pointer.focused_hwnd = NULL;
+        process_wayland.pointer.input_hwnd = NULL;
+        process_wayland.pointer.buttons_down = 0;
         process_wayland.pointer.enter_serial = 0;
     }
     if (process_wayland.pointer.constraint_hwnd == surface->hwnd)
@@ -1511,14 +1534,12 @@ struct wayland_surface *wayland_surface_create(HWND hwnd)
         ERR("Failed to create wp_viewport Wayland surface\n");
         goto err;
     }
+    surface->alpha_multiplier = UINT32_MAX;
     if (process_wayland.wp_alpha_modifier_v1)
     {
         COLORREF key;
         DWORD flags;
         BYTE alpha;
-
-        surface->wp_alpha_modifier_surface_v1 =
-            wp_alpha_modifier_v1_get_surface(process_wayland.wp_alpha_modifier_v1, surface->wl_surface);
 
         if (!NtUserGetLayeredWindowAttributes(hwnd, &key, &alpha, &flags)) flags = 0;
         wayland_surface_set_opacity(surface, alpha, flags);
@@ -1527,7 +1548,6 @@ struct wayland_surface *wayland_surface_create(HWND hwnd)
     surface->window.scale = 1.0;
     surface->comitted.scale = 0.0;
     surface->ensured_contents = WAYLAND_SURFACE_NOT_ENSURED;
-    surface->alpha_multiplier = UINT32_MAX;
 
     return surface;
 
@@ -2587,6 +2607,28 @@ BOOL wayland_surface_config_is_compatible(struct wayland_surface_config *conf, R
     return TRUE;
 }
 
+static BOOL wayland_surface_stack_owned_windows(struct wayland_surface *surface,
+                                                struct wayland_win_data *data);
+
+/* A subsurface of the parent was just placed right above it, below the owned
+ * windows of other processes stacked there: put those back right above the
+ * parent, so below its own owned windows, where input over both goes to its
+ * own, before the parent's next commit. Caller holds the win_data lock. */
+static void wayland_surface_restack_owned_windows(struct wayland_surface *parent,
+                                                  struct wayland_win_data *data)
+{
+    struct wayland_hwnd_dmabuf_surface *dmabuf_surface;
+    BOOL restack = FALSE;
+
+    wl_list_for_each(dmabuf_surface, &parent->hwnd_dmabuf_surfaces, link)
+    {
+        if (!dmabuf_surface->owned || !dmabuf_surface->owned_anchor) continue;
+        dmabuf_surface->owned_anchor = NULL;
+        restack = TRUE;
+    }
+    if (restack) wayland_surface_stack_owned_windows(parent, data);
+}
+
 static void wayland_surface_reconfigure_subsurface(struct wayland_surface *surface)
 {
     struct wayland_win_data *toplevel_data;
@@ -2628,6 +2670,7 @@ static void wayland_surface_reconfigure_subsurface(struct wayland_surface *surfa
     else
         wl_subsurface_place_above(surface->wl_subsurface,
                                   toplevel_surface->wl_surface);
+    if (!surface->stack_below_parent) wayland_surface_restack_owned_windows(toplevel_surface, toplevel_data);
     wl_surface_commit(toplevel_surface->wl_surface);
     memset(&surface->processing, 0, sizeof(surface->processing));
 }
@@ -3177,14 +3220,6 @@ static void wayland_hwnd_dmabuf_surface_set_opaque(struct wayland_hwnd_dmabuf_su
     else wl_surface_set_opaque_region(surface->wl_surface, NULL);
 }
 
-struct wayland_hwnd_dmabuf_geometry
-{
-    double source_x, source_y;
-    double source_width, source_height;
-    int x, y;
-    int width, height;
-};
-
 static void wayland_surface_classify_child_visibility(struct wayland_surface *surface,
         const RECT *dst, struct wayland_child_visibility_info *info)
 {
@@ -3269,6 +3304,30 @@ static BOOL wayland_hwnd_dmabuf_surface_compute_geometry(struct wayland_surface 
     RECT dst;
     struct wayland_child_visibility_info visibility;
     int rect_width, rect_height;
+
+    /* An owned window's frame is its window surface, like the host's own GDI
+     * overlay, placed at its window rect; it may extend past the host. */
+    if (surface->owned)
+    {
+        RECT window = wine_server_get_rect(info->window);
+        int width = window.right - window.left, height = window.bottom - window.top;
+
+        if (width <= 0 || height <= 0) return FALSE;
+        OffsetRect(&window, parent->window.client_rect.left - parent->window.rect.left,
+                   parent->window.client_rect.top - parent->window.rect.top);
+        geometry->source_x = 0;
+        geometry->source_y = 0;
+        geometry->source_width = max(1, min(width, surface->current->width));
+        geometry->source_height = max(1, min(height, surface->current->height));
+        /* from both corners, so the edges of neighbours meet when scaled */
+        wayland_surface_coords_from_window(parent, window.left, window.top,
+                                           &geometry->x, &geometry->y);
+        wayland_surface_coords_from_window(parent, window.right, window.bottom,
+                                           &geometry->width, &geometry->height);
+        geometry->width = max(1, geometry->width - geometry->x);
+        geometry->height = max(1, geometry->height - geometry->y);
+        return TRUE;
+    }
 
     if (surface->gdi_overlay)
     {
@@ -3500,6 +3559,46 @@ static enum wayland_hwnd_dmabuf_configure_result wayland_hwnd_dmabuf_surface_con
     if (!wayland_hwnd_dmabuf_surface_compute_geometry(parent, surface, info, &geometry))
         return WAYLAND_HWNDDMABUF_CONFIGURE_FAILED;
 
+    /* An owned window is placed above the host by
+     * wayland_surface_stack_owned_windows(): leave its geometry alone while
+     * neither its frame nor its geometry changed. */
+    if (surface->owned)
+    {
+        const struct wayland_hwnd_dmabuf_geometry *last = &surface->owned_geometry;
+        uint32_t alpha = UINT32_MAX;
+        COLORREF key;
+        DWORD flags;
+        BYTE value;
+        BOOL same = surface->owned_geometry_valid && !memcmp(last, &geometry, sizeof(geometry));
+
+        /* for input routing, wayland_surface_get_owned_window_at() */
+        surface->owned_transparent = (info->ex_style & (WS_EX_LAYERED | WS_EX_TRANSPARENT)) ==
+                                     (WS_EX_LAYERED | WS_EX_TRANSPARENT);
+        surface->owned_rect = wine_server_get_rect(info->window);
+        OffsetRect(&surface->owned_rect, parent->window.client_rect.left,
+                   parent->window.client_rect.top);
+        /* the constant alpha of a layered window, such as a fading tooltip */
+        if (process_wayland.wp_alpha_modifier_v1 && (info->ex_style & WS_EX_LAYERED) &&
+            NtUserGetLayeredWindowAttributes(surface->hwnd, &key, &value, &flags) && (flags & LWA_ALPHA))
+            alpha = (UINT32_MAX / 0xff) * value;
+        if (alpha != surface->owned_alpha && process_wayland.wp_alpha_modifier_v1 &&
+            (surface->owned_alpha_modifier ||
+            (surface->owned_alpha_modifier = wp_alpha_modifier_v1_get_surface(
+                    process_wayland.wp_alpha_modifier_v1, surface->wl_surface))))
+        {
+            wp_alpha_modifier_surface_v1_set_multiplier(surface->owned_alpha_modifier, alpha);
+            surface->owned_alpha = alpha;
+            same = FALSE;
+        }
+        if (same && !attach_frame) return WAYLAND_HWNDDMABUF_CONFIGURE_NOOP;
+        if (same) return WAYLAND_HWNDDMABUF_CONFIGURE_UPDATED;
+        surface->owned_geometry = geometry;
+        surface->owned_geometry_valid = TRUE;
+        /* apply_geometry() below places it in the children's chain: make
+         * wayland_surface_stack_owned_windows() put it back above the host */
+        surface->owned_anchor = NULL;
+    }
+
     wayland_hwnd_dmabuf_surface_apply_geometry(surface, &geometry, sibling);
     return WAYLAND_HWNDDMABUF_CONFIGURE_UPDATED;
 }
@@ -3581,6 +3680,7 @@ static struct wl_buffer *wayland_hwnd_dmabuf_create_shm_wl_buffer(
     struct wl_shm_pool *pool;
     struct wl_buffer *wl_buffer;
     uint32_t format;
+    struct stat st;
     UINT64 size;
 
     if (!process_wayland.wl_shm || fd < 0) return NULL;
@@ -3588,6 +3688,11 @@ static struct wl_buffer *wayland_hwnd_dmabuf_create_shm_wl_buffer(
     if (!desc->stride || desc->height > (UINT_MAX - desc->offset) / desc->stride) return NULL;
     size = desc->offset + (UINT64)desc->stride * desc->height;
     if (!size || size > INT_MAX) return NULL;
+    /* the frame may come from another process: a pool past the end of its
+     * memory, or rows wider than their stride (both formats have 4 bytes per
+     * pixel), would be a protocol error ending this whole connection */
+    if (desc->width > desc->stride / 4) return NULL;
+    if (fstat(fd, &st) || st.st_size < (off_t)size) return NULL;
 
     if (!(pool = wl_shm_create_pool(process_wayland.wl_shm, fd, (int)size)))
         return NULL;
@@ -3966,9 +4071,15 @@ static BOOL wayland_surface_direct_dmabuf_candidate(struct wayland_surface *surf
                                                     const hwnd_dmabuf_frame_info_t *frames,
                                                     unsigned int count)
 {
+    struct wayland_hwnd_dmabuf_surface *dmabuf_surface;
+
     if (count != 1) return FALSE;
     if (!wayland_surface_is_toplevel(surface)) return FALSE;
-    if (frames[0].opened & HWND_DMABUF_FRAME_GDI_OVERLAY) return FALSE;
+    if (frames[0].opened & (HWND_DMABUF_FRAME_GDI_OVERLAY | HWND_DMABUF_FRAME_OWNED)) return FALSE;
+    /* Owned windows of other processes are composited above the window, so
+     * none may be shown, even one kept between two of its surfaces. */
+    wl_list_for_each(dmabuf_surface, &surface->hwnd_dmabuf_surfaces, link)
+        if (dmabuf_surface->owned) return FALSE;
     if (!data || data->client_surface) return FALSE;
     if (data->window_contents) return FALSE;
     if (wayland_surface_has_region_constraints(surface))
@@ -4348,6 +4459,88 @@ static void wayland_surface_activate_hwnd_dmabuf_consumers(struct wayland_surfac
         dmabuf_surface->consumer_state = WAYLAND_HWNDDMABUF_CONSUMER_ACTIVE;
 }
 
+static BOOL wayland_surface_stack_owned_windows(struct wayland_surface *surface,
+                                                struct wayland_win_data *data)
+{
+    /* enough for any real stack of menus and tooltips; more stay unordered */
+    struct wayland_hwnd_dmabuf_surface *dmabuf_surface, *owned[64];
+    struct wl_surface *anchor = surface->wl_surface;
+    unsigned int count = 0, i;
+    BOOL restack = FALSE;
+
+    if (data && data->client_surface && data->client_surface->wl_subsurface &&
+        data->client_surface->toplevel_wl_surface == surface->wl_surface &&
+        data->client_surface->stack_above_parent &&
+        !wayland_surface_repaint_suspended(surface))
+        anchor = data->client_surface->wl_surface;
+
+    wl_list_for_each(dmabuf_surface, &surface->hwnd_dmabuf_surfaces, link)
+    {
+        if (!dmabuf_surface->owned || !dmabuf_surface->seen || !dmabuf_surface->current) continue;
+        if (count == ARRAY_SIZE(owned)) break;
+        for (i = count++; i && owned[i - 1]->owned_order > dmabuf_surface->owned_order; i--)
+            owned[i] = owned[i - 1];
+        owned[i] = dmabuf_surface;
+    }
+
+    /* the topmost right above the anchor, each next one below the previous */
+    for (i = 0; i < count; i++)
+        if (owned[i]->owned_anchor != (i ? owned[i - 1]->wl_surface : anchor)) restack = TRUE;
+    if (!restack) return FALSE;
+
+    for (i = 0; i < count; i++)
+    {
+        if (!i) wl_subsurface_place_above(owned[i]->wl_subsurface, anchor);
+        else wl_subsurface_place_below(owned[i]->wl_subsurface, owned[i - 1]->wl_surface);
+        owned[i]->owned_anchor = i ? owned[i - 1]->wl_surface : anchor;
+    }
+    TRACE("hwnd=%p restacked %u owned windows\n", surface->hwnd, count);
+    return TRUE;
+}
+
+/* The process of hwnd stopped sending it here, as when it got its own surface:
+ * drop it once unlisted, not keeping its last frame like across a resize.
+ * Caller holds the surface's win_data. */
+void wayland_surface_drop_owned_window(struct wayland_surface *surface, HWND hwnd)
+{
+    struct wayland_hwnd_dmabuf_surface *dmabuf_surface;
+
+    wl_list_for_each(dmabuf_surface, &surface->hwnd_dmabuf_surfaces, link)
+        if (dmabuf_surface->owned && dmabuf_surface->hwnd == hwnd) dmabuf_surface->owned_gone = TRUE;
+}
+
+/* Whether hwnd is an owned window of another process composited here.
+ * Caller holds the surface's win_data. */
+BOOL wayland_surface_has_owned_window(struct wayland_surface *surface, HWND hwnd)
+{
+    struct wayland_hwnd_dmabuf_surface *dmabuf_surface;
+
+    wl_list_for_each(dmabuf_surface, &surface->hwnd_dmabuf_surfaces, link)
+        if (dmabuf_surface->owned && dmabuf_surface->current && dmabuf_surface->hwnd == hwnd) return TRUE;
+    return FALSE;
+}
+
+/* The topmost owned window of another process composited at pt, in the
+ * coordinates of the surface's window.rect, which pointer and touch input
+ * there go to. Caller holds the surface's win_data. */
+HWND wayland_surface_get_owned_window_at(struct wayland_surface *surface, POINT pt)
+{
+    struct wayland_hwnd_dmabuf_surface *dmabuf_surface;
+    HWND hwnd = NULL;
+    UINT order = ~0u;
+
+    wl_list_for_each(dmabuf_surface, &surface->hwnd_dmabuf_surfaces, link)
+    {
+        if (!dmabuf_surface->owned || !dmabuf_surface->current || dmabuf_surface->owned_transparent) continue;
+        if (pt.x < dmabuf_surface->owned_rect.left || pt.x >= dmabuf_surface->owned_rect.right ||
+            pt.y < dmabuf_surface->owned_rect.top || pt.y >= dmabuf_surface->owned_rect.bottom ||
+            (hwnd && dmabuf_surface->owned_order >= order)) continue;
+        hwnd = dmabuf_surface->hwnd;
+        order = dmabuf_surface->owned_order;
+    }
+    return hwnd;
+}
+
 void wayland_surface_update_hwnd_dmabufs(struct wayland_surface *surface)
 {
     hwnd_dmabuf_frame_info_t stack_frames[16], *frames = stack_frames;
@@ -4415,6 +4608,7 @@ void wayland_surface_update_hwnd_dmabufs(struct wayland_surface *surface)
     {
         HWND hwnd = (HWND)(UINT_PTR)frames[i].hwnd;
         BOOL gdi_overlay = (frames[i].opened & HWND_DMABUF_FRAME_GDI_OVERLAY) != 0;
+        BOOL owned = (frames[i].opened & HWND_DMABUF_FRAME_OWNED) != 0;
         BOOL created_buffer, attached_frame;
         enum wayland_hwnd_dmabuf_configure_result configure_result;
 
@@ -4443,6 +4637,16 @@ void wayland_surface_update_hwnd_dmabufs(struct wayland_surface *surface)
         if (!(dmabuf_surface = wayland_hwnd_dmabuf_surface_get(surface, hwnd, gdi_overlay)) &&
             !(dmabuf_surface = wayland_hwnd_dmabuf_surface_create(surface, hwnd, gdi_overlay)))
             continue;
+        if (owned && !dmabuf_surface->owned)
+        {
+            /* a new consumer, as after the host's surface was recreated: ask for a full frame */
+            TRACE("hwnd=%p compositing owned window %p\n", surface->hwnd, hwnd);
+            NtUserPostMessage(hwnd, WM_WAYLAND_EXPOSE, 0, 0);
+            dmabuf_surface->owned_alpha = UINT32_MAX;
+        }
+        dmabuf_surface->owned = owned;
+        dmabuf_surface->owned_order = i;
+        dmabuf_surface->owned_gone = FALSE;
 
         dmabuf_surface->seen = TRUE;
         dmabuf_surface->last_seen_ms = now;
@@ -4490,7 +4694,8 @@ void wayland_surface_update_hwnd_dmabufs(struct wayland_surface *surface)
                     wayland_hwnd_dmabuf_buffer_add_commit_ref(dmabuf_surface->current);
             dmabuf_surface->current_committed = TRUE;
         }
-        bottom = sibling = dmabuf_surface->stack_bottom;
+        /* owned windows are stacked above the host below, not in this chain */
+        if (!owned) bottom = sibling = dmabuf_surface->stack_bottom;
     }
 
     surface->dmabuf_bottom = bottom;
@@ -4502,6 +4707,16 @@ void wayland_surface_update_hwnd_dmabufs(struct wayland_surface *surface)
     wl_list_for_each_safe(dmabuf_surface, next, &surface->hwnd_dmabuf_surfaces, link)
     {
         if (dmabuf_surface->seen) continue;
+        /* An owned window its process didn't say was gone (hidden, destroyed,
+         * given its own surface) is between two surfaces, as when it grew:
+         * keep its last frame for a while, until the next one comes. */
+        if (dmabuf_surface->owned && dmabuf_surface->current && !dmabuf_surface->owned_gone &&
+            now - dmabuf_surface->last_seen_ms <= WAYLAND_DMABUF_SURFACE_GRACE_MS)
+        {
+            dmabuf_surface->seen = TRUE;
+            dmabuf_surface->owned_order = ~0u; /* below the listed ones */
+            continue;
+        }
         if (dmabuf_surface->gdi_overlay ||
             now - dmabuf_surface->last_seen_ms > WAYLAND_DMABUF_SURFACE_GRACE_MS)
         {
@@ -4529,6 +4744,12 @@ void wayland_surface_update_hwnd_dmabufs(struct wayland_surface *surface)
         wayland_client_surface_stack(surface, data->client_surface, stack_above_parent);
         any_new = TRUE;
     }
+
+    /* Owned windows of other processes go right above the host, below its
+     * own owned subsurfaces (see wayland_surface_restack_owned_windows()),
+     * in their Win32 order (the frame list's, topmost first). Clients placed
+     * above the parent later go right above it, so below these. */
+    any_new |= wayland_surface_stack_owned_windows(surface, data);
 
     if (data && !data->window_contents)
     {
@@ -5093,11 +5314,19 @@ static void get_client_attach_info(HWND hwnd, struct client_attach_info *info)
 static void wayland_client_surface_attach_info(struct wayland_client_surface *client, HWND toplevel,
                                                const struct client_attach_info *info);
 
+/* A window composited by its owner in another process can't carry client
+ * surfaces there: have WAYLAND_WindowPosChanged give it its own surface. */
+static void wayland_client_surface_stop_external_host(struct wayland_win_data *data)
+{
+    if (data->external_host) NtUserPostMessage(data->hwnd, WM_WINE_UPDATEWINDOWSTATE, 0, 0);
+}
+
 static void wayland_client_surface_register(struct wayland_win_data *data,
                                             struct wayland_client_surface *surface)
 {
     if (list_empty(&surface->hwnd_entry))
         list_add_tail(&data->client_surfaces, &surface->hwnd_entry);
+    wayland_client_surface_stop_external_host(data);
 }
 
 static void wayland_client_surface_unregister(struct wayland_client_surface *surface)
@@ -5112,6 +5341,7 @@ static void wayland_client_surface_register_latest(
 {
     wayland_client_surface_unregister(surface);
     list_add_tail(&data->client_surfaces, &surface->hwnd_entry);
+    wayland_client_surface_stop_external_host(data);
 }
 
 static struct wayland_client_surface *wayland_client_surface_find_owner(
@@ -5818,6 +6048,107 @@ static void wayland_client_surface_finish_present(struct client_surface *client)
     surface->host_present = FALSE;
 }
 
+/* How long a frame may wait for the compositor to take the previous one before
+ * the surface counts as off screen, see wayland_client_surface_throttle_present(). */
+#define PRESENT_FRAME_TIMEOUT_MS 100
+
+/* Held while a frame callback is requested, until it is stored in the surface:
+ * its event must not find the surface without it. */
+static pthread_mutex_t present_frame_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+static void present_frame_done(void *data, struct wl_callback *wl_callback, uint32_t time)
+{
+    struct wayland_client_surface *surface = impl_from_client_surface(data);
+    void *current;
+
+    pthread_mutex_lock(&present_frame_mutex);
+    current = InterlockedCompareExchangePointer((void **)&surface->wl_callback, NULL, wl_callback);
+    pthread_mutex_unlock(&present_frame_mutex);
+
+    /* a callback that was cancelled is destroyed already */
+    if (current != wl_callback) return;
+    wl_callback_destroy(wl_callback);
+    if (surface->throttle) NtSetEvent(surface->throttle, NULL);
+}
+
+static const struct wl_callback_listener present_frame_listener =
+{
+    present_frame_done,
+};
+
+/* A FIFO present waits in host WSI until the compositor took the previous
+ * frame. A compositor without wp_fifo_v1 tells that with frame callbacks, and
+ * sends none for a surface that it does not show, such as one on another
+ * workspace. The present, the queue thread of the application and soon the
+ * application itself then wait for as long as the window stays there. A game
+ * that watches its threads takes that for a hang (The Finals crashes after a
+ * minute in the background).
+ *
+ * The host waits the same way with the first frame in another present mode
+ * that follows a FIFO frame.
+ *
+ * Wait for the previous frame here instead, with a frame callback of our own
+ * that the frame's commit in host WSI carries along. It arrives together with
+ * the one the host waits for, so nothing changes while the surface is shown.
+ * When it does not arrive in time the frame is discarded instead of queued,
+ * and so is every later one, each after the same wait, until the compositor
+ * shows the surface again and sends the callback of the last frame it got: the
+ * application keeps running, at a low rate, as it does behind an OpenGL
+ * drawable (see wayland_drawable_swap()).
+ *
+ * With wp_fifo_v1 the compositor keeps a hidden surface going itself. */
+static BOOL wayland_client_surface_throttle_present(struct client_surface *client, BOOL wait)
+{
+    static const LARGE_INTEGER timeout = {.QuadPart = PRESENT_FRAME_TIMEOUT_MS * -10000};
+    struct wayland_client_surface *surface = impl_from_client_surface(client);
+    struct wl_callback *callback;
+    HANDLE event;
+
+    if (process_wayland.wp_fifo_manager_v1_id) return TRUE;
+    if (!ReadAcquire(&client->native_ref) || surface->hwnd_dmabuf_producer) return TRUE;
+
+    if (ReadPointerAcquire((void **)&surface->wl_callback))
+    {
+        if (surface->throttle) NtWaitForSingleObject(surface->throttle, FALSE, &timeout);
+        if (ReadPointerAcquire((void **)&surface->wl_callback))
+        {
+            TRACE("hwnd=%p the compositor does not show %s, discarding the frame\n",
+                  client->hwnd, debugstr_client_surface(client));
+            return FALSE;
+        }
+    }
+
+    /* the host does not wait for a frame in another mode */
+    if (!wait) return TRUE;
+
+    if (!surface->throttle)
+    {
+        if (NtCreateEvent(&event, EVENT_ALL_ACCESS, NULL, SynchronizationEvent, TRUE)) return TRUE;
+        if (InterlockedCompareExchangePointer(&surface->throttle, event, NULL)) NtClose(event);
+    }
+    NtResetEvent(surface->throttle, NULL);
+    pthread_mutex_lock(&present_frame_mutex);
+    callback = wl_surface_frame(surface->wl_surface);
+    wl_callback_add_listener(callback, &present_frame_listener, client);
+    if ((callback = InterlockedExchangePointer((void **)&surface->wl_callback, callback)))
+        wl_callback_destroy(callback); /* of a present on another thread */
+    pthread_mutex_unlock(&present_frame_mutex);
+    return TRUE;
+}
+
+/* A frame that the host did not take was not committed either: its callback
+ * would stay outstanding, and hide every later frame. */
+static void wayland_client_surface_throttle_present_done(struct client_surface *client, BOOL queued)
+{
+    struct wayland_client_surface *surface = impl_from_client_surface(client);
+    struct wl_callback *callback;
+
+    if (queued) return;
+    if ((callback = InterlockedExchangePointer((void **)&surface->wl_callback, NULL)))
+        wl_callback_destroy(callback);
+    if (surface->throttle) NtSetEvent(surface->throttle, NULL);
+}
+
 void set_client_surface(HWND hwnd, struct wayland_client_surface *new_client)
 {
     struct wayland_client_surface *owner;
@@ -5901,6 +6232,8 @@ static const struct client_surface_funcs wayland_client_surface_funcs =
     .present = wayland_client_surface_present,
     .prepare_present = wayland_client_surface_prepare_present,
     .finish_present = wayland_client_surface_finish_present,
+    .throttle_present = wayland_client_surface_throttle_present,
+    .throttle_present_done = wayland_client_surface_throttle_present_done,
 };
 
 static void client_dmabuf_feedback_handle_done(void *data, struct zwp_linux_dmabuf_feedback_v1 *feedback)
@@ -6442,14 +6775,23 @@ void wayland_surface_assign_icon(struct wayland_surface *surface)
     }
 }
 
+UINT32 wayland_alpha_multiplier(BYTE alpha, UINT flags)
+{
+    return (flags & LWA_ALPHA) ? (UINT32_MAX / 0xff) * alpha : UINT32_MAX;
+}
+
 void wayland_surface_set_opacity(struct wayland_surface *surface, BYTE alpha, UINT flags)
 {
-    uint32_t opacity;
+    UINT32 multiplier = wayland_alpha_multiplier(alpha, flags);
 
-    if (!surface->wp_alpha_modifier_surface_v1) return;
+    if (multiplier == surface->alpha_multiplier) return;
 
-    opacity = (flags & LWA_ALPHA) ? (UINT32_MAX / 0xff) * alpha : UINT32_MAX;
-    wp_alpha_modifier_surface_v1_set_multiplier(surface->wp_alpha_modifier_surface_v1, opacity);
+    /* Kept in the surface: wayland_surface_sync_alpha() applies it again
+     * when the surface gets its role. */
+    surface->alpha_multiplier = multiplier;
+    if (!process_wayland.wp_alpha_modifier_v1) return;
+
+    wayland_surface_sync_alpha(surface);
     wl_surface_commit(surface->wl_surface);
     wl_display_flush(process_wayland.wl_display);
 }
