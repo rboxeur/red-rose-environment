@@ -65,7 +65,11 @@ prepare_chroot () {
 create_build_scripts () {
 	cat <<EOF > "${MAINDIR}"/prepare_chroot.sh
 #!/bin/bash
-
+#
+# We choose PPAs from Savour1's repositories because it provides
+# - package for pipewirer is recent
+# - its FFmeg version (4.4.X) is recent
+#
 apt-get update
 apt-get -y install nano
 apt-get -y install locales
@@ -80,7 +84,6 @@ echo deb-src '${CHROOT_MIRROR}' ${CHROOT_DISTRO}-updates main universe >> /etc/a
 echo deb-src '${CHROOT_MIRROR}' ${CHROOT_DISTRO}-security main universe >> /etc/apt/sources.list
 
 sort -u /etc/apt/sources.list > /tmp/sources.list && mv /tmp/sources.list /etc/apt/sources.list
-
 
 function install_buildenv() {
 	export DEBIAN_FRONTEND=noninteractive
@@ -101,6 +104,7 @@ function install_buildenv() {
   	apt-get update
   	apt-get upgrade -y && apt-get dist-upgrade -y
 
+	# Let's perform a default install with default packages even if we will re-build some of them
 	apt build-dep ffmpeg -y
 	apt install -y libpipewire-0.3-dev libvulkan-dev libpcap-dev libxcomposite-dev libwayland-dev gcc-11 g++-11 flex bison
 	apt-get install libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libgstreamer-plugins-good1.0-dev -y
@@ -112,7 +116,8 @@ function install_buildenv() {
 	apt install wget libncurses5-dev build-essential zlib1g-dev libgdbm-compat-dev libgdbm-dev libnss3-dev libssl-dev libreadline-dev libffi-dev libsqlite3-dev libbz2-dev pkg-config -y
 	apt install -y meson nasm yasm
 	apt install -y libxcb-xkb-dev libsane-dev libv4l-dev
-
+	
+	# Choosing to point to version Gcc-11 serie by default. That should do it even if the compiler is a little bit outdated
         vers=11; update-alternatives \
         --install /usr/bin/gcc gcc /usr/bin/gcc-"\${vers}" "\${vers}"0 \
         --slave /usr/bin/x86_64-linux-gnu-gcc x86_64-linux-gnu-gcc /usr/bin/x86_64-linux-gnu-gcc-"\${vers}" \
@@ -146,7 +151,7 @@ wayland_protocols_version=1.49;
 libpcap_version=1.11.1;
 libgpg_error_version=1.59;
 libgcrypt_version=1.10.4;
-libxkbcommon_version=1.13.3;
+libxkbcommon_version=d1442aaa6b635551182e83c3b55037f4c118c962;
 openssl_version=4.1.1;
 nasm_version=3.02;
 
@@ -154,7 +159,7 @@ mkdir -pv /opt/builds
 
 cd /opt/builds
 
-wget -O libxkbcommon.tar.gz https://github.com/xkbcommon/libxkbcommon/archive/refs/tags/xkbcommon-\${libxkbcommon_version}.tar.gz
+wget -O libxkbcommon.tar.gz https://github.com/xkbcommon/libxkbcommon/archive/\${libxkbcommon_version}/libxkbcommon-\${libxkbcommon_version}.tar.gz
 wget -O wayland.tar.xz https://gitlab.freedesktop.org/wayland/wayland/-/releases/\${wayland_version}/downloads/wayland-\${wayland_version}.tar.xz
 wget -O wayland-protocols.tar.xz https://gitlab.freedesktop.org/wayland/wayland-protocols/-/releases/\${wayland_protocols_version}/downloads/wayland-protocols-\${wayland_protocols_version}.tar.xz
 wget -O libpcap.tar.gz https://www.tcpdump.org/release/libpcap-\${libpcap_version}.tar.gz
@@ -172,7 +177,7 @@ tar xf libgpg-error.tar.bz2
 tar xf libgcrypt.tar.bz2
 tar xf openssl.tar.gz
 
-# Nasm ------------------------------------------------------------------------------------------------------------------------
+# Nasm ---------------------------------------------------------------------------------------------------------------------------------
 cd /opt/builds
 cd nasm-\${nasm_version}
 ./autogen.sh
@@ -180,7 +185,7 @@ mkdir build && cd build
 ../configure --prefix=/usr/ --libdir=/usr/lib/x86_64-linux-gnu --enable-lto
 make -j\$(nproc) && make install
 
-# Yasm ----------------------------------------------------------------------------------------------------------------------
+# Yasm ---------------------------------------------------------------------------------------------------------------------------------
 cd /opt/builds
 git clone --recursive https://github.com/yasm/yasm.git
 cd yasm/
@@ -188,21 +193,21 @@ cd yasm/
 ./configure --prefix=/usr/ --libdir=/usr/lib/x86_64-linux-gnu
 make -j\$(nproc) && make install
 
-# Wayland -- required by Wine. Package version is outdated -------------------------------------------------------------------
+# Wayland -- required by Wine. Package provided by default is outdated ------------------------------------------------------------------
 cd /opt/builds
 cd wayland-\${wayland_version}
 meson setup build --prefix=/usr/ --libdir=/usr/lib/x86_64-linux-gnu/  -Ddocumentation=false
 meson compile -C build
 meson install -C build
 
-# Wayland protocols -- required by Wine. Package version is outdated --------------------------------------------------------
+# Wayland protocols -- required by Wine. Package provided by default is outdated --------------------------------------------------------
 cd /opt/builds
 cd wayland-protocols-\${wayland_protocols_version}
 meson setup build --prefix=/usr/ --libdir=/usr/lib/x86_64-linux-gnu/
 meson compile -C build
 meson install -C build
 
-# Vulkan-SDK 1.4.363.0 ------------------------------------------------------------------------------------------------------
+# Vulkan-SDK 1.4.363.0 -----------------------------------------------------------------------------------------------------------------
 # Source https://glfs-book.github.io/glfs/core/vulkan-sdk.html
 cd /opt/builds
 #wget http://techer.pascal.free.fr/download/vulkan-sdk-1.4.363.0--ubuntu-18.04-amd64.tar.xz
@@ -308,29 +313,30 @@ do
   rm -rf \$packagedir
 done
 
-# libxkbcommon -- required by Wine. Package version is outdated -------------------------------------------------------------
+# libxkbcommon -- required by Wine. Package provided by default is outdated -------------------------------------------------------------
 cd /opt/builds
-cd libxkbcommon-xkbcommon-\${libxkbcommon_version}
-meson setup build -Denable-docs=false --prefix=/usr/ --libdir=/usr/lib/x86_64-linux-gnu/
+cd libxkbcommon-\${libxkbcommon_version}
+wget -qO- https://www.linuxfromscratch.org/glfs/view/dev/download/libxkbcommon/libxkbcommon-d1442a-upstream_fix-1.patch | patch -tNp1
+meson setup build -Denable-docs=false --prefix=/usr/ --libdir=/usr/lib/x86_64-linux-gnu/ --buildtype=release
 meson compile -C build
 meson install -C build
 
-# libpcap -- required by Wine. Package version is outdated ------------------------------------------------------------------
+# libpcap -- required by Wine. Package provided by default is outdated ------------------------------------------------------------------
 cd /opt/builds
 cd libpcap-\${libpcap_version}/
 ./configure --prefix=/usr --libdir=/usr/lib/x86_64-linux-gnu/ && make -j\$(nproc) && make -j\$(nproc) install
 
-# libgpg-error -- required by Wine. Package version is outdated -------------------------------------------------------------
+# libgpg-error -- required by Wine. Package provided by default is outdated -------------------------------------------------------------
 cd /opt/builds 
 cd libgpg-error-\${libgpg_error_version}
 ./configure --prefix=/usr --libdir=/usr/lib/x86_64-linux-gnu/ && make -j\$(nproc) && make -j\$(nproc) install
 
-# libgcrypt -- required by Wine. Package version is outdated ----------------------------------------------------------------
+# libgcrypt -- required by Wine. Package provided by default is outdated ----------------------------------------------------------------
 cd /opt/builds 
 cd libgcrypt-\${libgcrypt_version}
-PKG_CONFIG_PATH=/usr/lib/x86_64-linux-gnu:\${PKG_CONFIG_PATH} ./configure --prefix=/usr --libdir=/usr/lib/x86_64-linux-gnu/ && make -j\$(nproc) && make -j\$(nproc) install
+./configure --prefix=/usr --libdir=/usr/lib/x86_64-linux-gnu/ && make -j\$(nproc) && make -j\$(nproc) install
 
-# Additional packages: vosk, piper and ossv4 
+# Additional packages: vosk, piper and ossv4 -- required by Wine. Package provided by default is outdated ------------------------------
 # ------------------------------------------
 # Here I will not shared commands to build. Already provided in another script
 # Already built packages to avoid waste of time due to compilation or annoying file to sort
@@ -348,7 +354,7 @@ tar xf oss4v2--ubuntu-18.04-amd64.tar.xz -C /
 wget -O /usr/include/linux/ntsync.h https://raw.githubusercontent.com/zen-kernel/zen-kernel/refs/heads/6.13/main/include/uapi/linux/ntsync.h
 wget -O /usr/include/linux/userfaultfd.h https://raw.githubusercontent.com/zen-kernel/zen-kernel/refs/heads/6.13/main/include/uapi/linux/userfaultfd.h
 
-# SDL -- System provides the good versoion but we need to rebuild it to have gamepads support
+# SDL -- System provides the good versoion but we need to rebuild it to have gamepads support ------------------------------------------
 cd /opt/builds
 git clone --recursive -b release-2.32.x https://github.com/libsdl-org/SDL.git 
 cd SDL
@@ -357,7 +363,7 @@ mkdir build && cd build
 ../configure --prefix=/usr/ --libdir=/usr/lib/x86_64-linux-gnu
 make -j\$(nproc) && rm -vf /usr/lib/x86_64-linux-gnu/*SDL* && make install
 
-# dav1d -- required for ffmpeg to build Winedso(Wine)
+# dav1d -- required for ffmpeg to build Winedso(Wine) ----------------------------------------------------------------------------------
 cd /opt/builds
 git clone --recursive https://github.com/videolan/dav1d.git
 cd dav1d/
@@ -366,13 +372,13 @@ meson setup build  -Denable_tools=false  -Denable_asm=true -Denable_tests=false 
 meson compile -C build/
 meson install -C build/
 
-# OpenSSL - required by FFmpeg to build Winedso(Wine)
+# OpenSSL - required by FFmpeg to build Winedso(Wine) ----------------------------------------------------------------------------------
 cd /opt/builds
 cd openssl-\${openssl_version}
 ./config --prefix=/opt/extra_tools --libdir=/opt/extra_tools/lib no-shared
 make -j\$(nproc) && make install
 
-# Fdk aac -- optional for FFmpeg . If Yes then FFmpeg options := '--enable-libfdk-aac --enable-libfdk-aac-dlopen' 
+# Fdk aac -- optional for FFmpeg . If Yes then FFmpeg options := '--enable-libfdk-aac --enable-libfdk-aac-dlopen' ----------------------
 cd /opt/builds/
 git clone --recursive https://github.com/mstorsjo/fdk-aac.git
 cd fdk-aac/
@@ -381,7 +387,7 @@ git checkout ec82feb39662ac77e24ee9b324d5962e91bc79c5
 ./configure --prefix=/opt/extra_tools/ --libdir=/opt/extra_tools/lib/ --enable-static --disable-shared
 make -j\$(nproc) && make install
 
-# openh264 -- optional for FFmpeg . If Yes then FFmepg options := '--enable-libopenh264 --enable-libopenh264-dlopen'
+# openh264 -- optional for FFmpeg . If Yes then FFmepg options := '--enable-libopenh264 --enable-libopenh264-dlopen' -------------------
 cd /opt/builds/
 git clone --recursive -b openh264v2.7.0 https://github.com/cisco/openh264.git
 cd openh264/
@@ -390,7 +396,7 @@ meson setup build -Dtests=disabled -Ddefault_library=static --prefix=/opt/extra_
 meson compile -C build/
 meson install -C build/
 
-# FFmpeg -- required by Winedso (Wine). We build it statically so it will not be worth to provide it to our Wine builds
+# FFmpeg -- required by Winedso (Wine). We build it statically so it will not be worth to provide it to our Wine builds ----------------
 cd /opt/builds
 wget http://techer.pascal.free.fr/download/ffmpeg-8.1-git-custom.tar.xz
 tar xf ffmpeg-8.1-git-custom.tar.xz
@@ -410,6 +416,7 @@ PKG_CONFIG_PATH=/opt/extra_tools/lib/pkgconfig/ PKG_CONFIG_LIBDIR=/opt/extra_too
 	--enable-hwaccels --enable-parsers --enable-filters --enable-muxers --disable-decoder=vvc \
 	&& make -j\$(nproc) && make install
 
+# OpenXR --required and I don't really use it but will provide it ----------------------------------------------------------------------
 cd  /opt/builds
 git clone --recursive https://github.com/KhronosGroup/OpenXR-SDK.git
 cd OpenXR-SDK/
@@ -420,7 +427,7 @@ make -j\$(nproc) && make install
 
 #rm -rf /opt/builds
 
-# Latest packages to install for Wine
+# Latest packages to install for Wine --------------------------------------------------------------------------------------------------
 apt install valgrind gettext libgettextpo-dev libbluetooth-dev -y
 
 
