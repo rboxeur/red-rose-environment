@@ -145,7 +145,14 @@ function install_buildenv() {
 	apt install valgrind gettext libgettextpo-dev libbluetooth-dev libunbound-dev -y
 
 #---------------------------
-export PATH=/usr/local/bin/:\$PATH CFLAGS=-O2 CXXFLAGS=-O2 
+export PATH=/usr/local/bin/:\$PATH 
+#export CFLAGS=-O2 CXXFLAGS=-O2 
+
+export CFLAGS=" -O3 -march=znver2 -mmmx -mpopcnt -msse -msse2 -msse3 -mssse3 -msse4.1 -msse4.2 -mavx -mavx2 -msse4a -mfma -mbmi -mbmi2 -maes -mpclmul -madx -mabm -mclflushopt -mclwb -mclzero -mcx16 -mf16c -mfsgsbase -mfxsr -msahf -mlzcnt -mmovbe -mmwaitx -mprfchw -mrdpid -mrdrnd -mrdseed -msha -mwbnoinvd -mxsave -mxsavec -mxsaveopt -mxsaves --param l1-cache-size=32 --param l1-cache-line-size=64 --param l2-cache-size=512 -mtune=znver2 -fasynchronous-unwind-tables -Wformat -Wformat-security -dumpbase - -pipe  -ftree-vectorize -mfpmath=sse -fwrapv -fno-strict-aliasing -fno-stack-protector -mcmodel=small -Wno-int-conversion -Wno-pointer-to-int-cast -Wno-unused-const-variable -fPIC -fno-lto "
+
+export CXXFLAGS=" -O3 -march=znver2 -mmmx -mpopcnt -msse -msse2 -msse3 -mssse3 -msse4.1 -msse4.2 -mavx -mavx2 -msse4a -mfma -mbmi -mbmi2 -maes -mpclmul -madx -mabm -mclflushopt -mclwb -mclzero -mcx16 -mf16c -mfsgsbase -mfxsr -msahf -mlzcnt -mmovbe -mmwaitx -mprfchw -mrdpid -mrdrnd -mrdseed -msha -mwbnoinvd -mxsave -mxsavec -mxsaveopt -mxsaves --param l1-cache-size=32 --param l1-cache-line-size=64 --param l2-cache-size=512 -mtune=znver2 -fasynchronous-unwind-tables -Wformat -Wformat-security -dumpbase - -pipe  -ftree-vectorize -mfpmath=sse -fwrapv -fno-strict-aliasing -fno-stack-protector -mcmodel=small -Wno-unused-const-variable -fPIC -fno-lto "
+
+export LDFLAGS=" -lpthread -Wl,-O1,--sort-common,--as-needed -Wl,--export-dynamic -fasynchronous-unwind-tables "
 
 # Regarding MinGW-w64:
 #  This is MinGW-w64 from December 22, 2026 built against gcc-11.5.0
@@ -508,12 +515,183 @@ meson setup build -Dtests=disabled -Ddefault_library=static --prefix=/opt/extra_
 meson compile -C build/
 meson install -C build/
 
+# libaom
+cd /opt/builds/
+wget https://storage.googleapis.com/aom-releases/libaom-3.15.3.tar.gz
+tar xf libaom-3.15.3.tar.gz
+cd libaom-3.15.3
+mkdir build &&
+cd    build &&
+cmake -D CMAKE_INSTALL_PREFIX=/opt/extra_tools/ \
+      -D CMAKE_BUILD_TYPE=Release  \
+      -D BUILD_SHARED_LIBS=OFF      \
+      -D ENABLE_EXAMPLES=OFF       \
+      -D ENABLE_TESTS=OFF          \
+      -D ENABLE_DOCS=OFF           \
+      -G Ninja .. &&
+ninja && ninja install
+
+# SVTA1
+cd /opt/builds
+wget https://gitlab.com/AOMediaCodec/SVT-AV1/-/archive/v4.3.0/SVT-AV1-v4.3.0.tar.gz
+tar xf SVT-AV1-v4.3.0.tar.gz
+cd SVT-AV1-v4.3.0
+mkdir build &&
+cd    build &&
+cmake -D CMAKE_INSTALL_PREFIX=/opt/extra_tools/   \
+      -D CMAKE_BUILD_TYPE=Release    \
+      -D CMAKE_SKIP_INSTALL_RPATH=ON \
+      -D BUILD_SHARED_LIBS=OFF        \
+      -G Ninja .. &&
+ninja && ninja install
+
+# Libvpx
+cd /opt/builds
+wget https://github.com/webmproject/libvpx/archive/v1.17.0/libvpx-1.17.0.tar.gz
+tar xf libvpx-1.17.0.tar.gz
+cd libvpx-1.17.0
+find -type f | xargs touch
+sed -i 's/cp -p/cp/' build/make/Makefile &&
+mkdir libvpx-build            &&
+cd    libvpx-build            &&
+../configure --prefix=/opt/extra_tools --disable-shared --enable-static  --disable-examples --disable-unit-tests --disable-tools \
+	--enable-vp9-highbitdepth --enable-better-hw-compatibility --enable-vp8 --enable-vp9 --enable-postproc --enable-vp9-postproc \
+	--enable-webm-io --enable-libyuv --enable-runtime-cpu-detect --as=yasm && \
+	make -j\$(nproc) && make install
+
+# Libogg
+cd /opt/builds/
+wget --no-check-certificate https://downloads.xiph.org/releases/ogg/libogg-1.3.6.tar.xz
+tar xf libogg-1.3.6.tar.xz 
+cd libogg-1.3.6
+mkdir build && cd build
+../configure --prefix=/opt/extra_tools --libdir=/opt/extra_tools/lib/ --disable-shared --enable-static 
+make -j\$(nproc) && make install
+
+# Libvorbis
+cd /opt/builds/
+wget --no-check-certificate https://downloads.xiph.org/releases/vorbis/libvorbis-1.3.7.tar.xz
+tar xf libvorbis-1.3.7.tar.xz 
+cd libvorbis-1.3.7
+mkdir build && cd build
+PKG_CONFIG_PATH=/opt/extra_tools/lib/pkgconfig/ ../configure --prefix=/opt/extra_tools --libdir=/opt/extra_tools/lib/ --disable-shared --enable-static  --with-ogg=/opt/extra_tools/
+make -j\$(nproc) && make install
+
+# mpg123
+cd /opt/builds/
+wget https://downloads.sourceforge.net/mpg123/mpg123-1.33.7.tar.bz2
+tar xf mpg123-1.33.7.tar.bz2 
+cd mpg123-1.33.7
+mkdir build64 && cd build64
+../configure --prefix=/opt/extra_tools --libdir=/opt/extra_tools/lib/ --disable-shared --enable-static --with-audio="alsa oss pulse"
+make -j\$(nproc) && make install
+
+# lame
+cd /opt/builds/
+wget https://downloads.sourceforge.net/lame/lame-4.0.tar.gz
+tar xf lame-4.0.tar.gz 
+cd lame-4.0
+wget -qO- https://www.linuxfromscratch.org/glfs/view/dev/download/lame/lame-4.0-upstream_fixes-1.patch | patch -tNp1
+sed -i -e 's/^\(\s*hardcode_libdir_flag_spec\s*=\).*/\1/' configure
+mkdir build && cd build
+PKG_CONFIG_PATH=/opt/extra_tools/lib/pkgconfig/ ../configure --prefix=/opt/extra_tools --libdir=/opt/extra_tools/lib/ --disable-shared --enable-static  --enable-mp3rtp --enable-nasm 
+make -j\$(nproc) && make install
+
+# Opus
+cd /opt/builds/
+wget --no-check-certificate https://downloads.xiph.org/releases/opus/opus-1.6.1.tar.gz
+tar xf opus-1.6.1.tar.gz 
+cd opus-1.6.1
+mkdir build && cd build
+../configure --prefix=/opt/extra_tools --libdir=/opt/extra_tools/lib/ --disable-shared --enable-static --enable-check-asm
+make -j\$(nproc) && make install
+
+# Numactl -- required by x265. Shared library is required while buidling winedmo (while building wine)
+# It is installed by default on any Linux distro too
+cd /opt/builds/
+git clone https://github.com/numactl/numactl.git
+cd numactl/
+git checkout 542d051afd602dff57da7547485c8dbf4376e1b1
+./autogen.sh 
+./configure --prefix=/usr/ --libdir=/usr/lib/x86_64-linux-gnu/ --enable-shared --enable-static 
+make -\j$(nproc) && rm -vf /usr/lib/x86_64-linux-gnu/pkgconfig/*numa* &&  make install
+
+# x265
+cd /opt/builds/
+wget https://github.com/Multicorewareinc/x265/releases/download/4.4/x265_4.4.tar.gz
+tar xf x265_4.4.tar.gz 
+cd x265_4.4
+sed -i 's/FORMAT_ELF/UNIX64 \&\& FORMAT_ELF/' source/common/x86/cpu-a.asm
+cd build
+mkdir -p 8bit 10bit 12bit
+
+# 1. Build 12-bit (dans build/12bit)
+cd 12bit
+cmake -G "Unix Makefiles" \
+  -DHIGH_BIT_DEPTH=ON \
+  -DEXPORT_C_API=OFF \
+  -DENABLE_SHARED=OFF \
+  -DENABLE_CLI=OFF \
+  -DMAIN12=ON \
+  ../../source
+make -j\$(nproc)
+
+# 2. Build 10-bit (dans build/10bit)
+cd ../10bit
+cmake -G "Unix Makefiles" \
+  -DHIGH_BIT_DEPTH=ON \
+  -DEXPORT_C_API=OFF \
+  -DENABLE_SHARED=OFF \
+  -DENABLE_CLI=OFF \
+  ../../source
+make -j\$(nproc)
+
+# 3. Build 8-bit principal (dans build/8bit)
+cd ../8bit
+ln -sf ../10bit/libx265.a libx265_main10.a
+ln -sf ../12bit/libx265.a libx265_main12.a
+
+cmake -G "Unix Makefiles" \
+  -DCMAKE_INSTALL_PREFIX="/opt/extra_tools" \
+  -DEXTRA_LIB="x265_main10.a;x265_main12.a" \
+  -DEXTRA_LINK_FLAGS="-L. -ldl" \
+  -DLINKED_10BIT=ON \
+  -DLINKED_12BIT=ON \
+  -DEXPORT_C_API=ON \
+  -DENABLE_SHARED=OFF \
+  ../../source
+make -j\$(nproc)
+
+# 4. Fusion des trois archives statiques dans build/8bit
+mv libx265.a libx265_main.a
+
+ar -M <<__EOF__
+CREATE libx265.a
+ADDLIB libx265_main.a
+ADDLIB libx265_main10.a
+ADDLIB libx265_main12.a
+SAVE
+END
+__EOF__
+
+ranlib libx265.a
+
+# 5. Installation finale dans /opt/extra_tools
+make install
+
+# AMF -- for AMD hwaccel
+cd /opt/builds/
+wget https://github.com/GPUOpen-LibrariesAndSDKs/AMF/releases/download/v1.5.3/AMF-headers-v1.5.3.tar.gz
+tar xf AMF-headers-v1.5.3.tar.gz 
+cp -r amf-headers-v1.5.3/AMF/ /usr/local/include/
+
+
 # FFmpeg -- required by Winedso (Wine). We build it statically so it will not be worth to provide it to our Wine builds ----------------
 cd /opt/builds
 wget http://techer.pascal.free.fr/download/ffmpeg-8.1-git-custom.tar.xz
 tar xf ffmpeg-8.1-git-custom.tar.xz
 cd ffmpeg-8.1-git-custom
-# Reverting a patch from master to get back to vulkan < 1.4.370 (my fault)
+# Reverting a patch from master to get back to vulkan < 1.4.370 by default  (my fault after a wrong patch!)
 wget -qO- http://techer.pascal.free.fr/download/0001-avutil-hwcontext_vulkan-fix-build-with-Vulkan-Header.patch | patch -RtNp1
 # Apply this command to reach 1.4.370 requirements
 sed 's/VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME/"VK_KHR_portability_subset"/' -i libavutil/hwcontext_vulkan.c
@@ -524,9 +702,10 @@ PKG_CONFIG_PATH=/opt/extra_tools/lib/pkgconfig/ PKG_CONFIG_LIBDIR=/opt/extra_too
 	--enable-lzma --enable-bzlib --enable-libdav1d --enable-bsfs --enable-demuxers --enable-decoders --enable-encoders \
 	--enable-network --enable-pixelutils --cc=gcc-11 --enable-openssl \
 	--enable-libfdk-aac --enable-libfdk-aac-dlopen --enable-encoder=libfdk_aac --disable-encoder=aac --enable-libopenh264 --enable-libopenh264-dlopen \
-	--enable-vulkan-static --extra-cflags="-static" --pkg-config-flags="--static" --extra-libs="-lstdc++ -lm -lpthread" \
-	--disable-programs --disable-doc --disable-inline-asm \
-	--enable-protocol=https --enable-protocol=crypto --enable-protocol=rtmp --enable-protocol=rtmps \
+	--enable-libmp3lame --enable-libopus --enable-libvorbis --enable-libx265  \
+	--enable-vulkan-static --enable-libaom --enable-libsvtav1 --enable-libvpx --extra-cflags="-static" --pkg-config-flags="--static" --extra-libs="-lstdc++ -lm -lpthread" \
+	--disable-programs --disable-doc --enable-inline-asm --enable-amf \
+	--enable-protocol=https --enable-protocol=crypto --enable-protocol=rtmp --enable-protocol=file --enable-protocol=rtmps \
 	--enable-hwaccels --enable-parsers --enable-filters --enable-muxers --disable-decoder=vvc \
 	&& make -j\$(nproc) && make install
 
@@ -539,7 +718,7 @@ mkdir build && cd build
 cmake .. -DCMAKE_INSTALL_PREFIX=/usr/ -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_LIBDIR=/usr/lib/x86_64-linux-gnu/  -DHAVE_FILESYSTEM_WITHOUT_LIB=0
 make -j\$(nproc) && make install
 
-rm -rf /opt/builds
+#rm -rf /opt/builds
 
 
 }
@@ -560,6 +739,6 @@ create_build_scripts
 
 prepare_chroot 
 
-rm "${CHROOT_X64}"/opt/prepare_chroot.sh
+#rm "${CHROOT_X64}"/opt/prepare_chroot.sh
 
 echo "Done"
