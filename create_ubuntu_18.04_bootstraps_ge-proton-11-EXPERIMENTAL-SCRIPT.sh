@@ -357,7 +357,7 @@ do
               -D CMAKE_BUILD_TYPE=Release      \
               -D SPIRV_WERROR=OFF              \
               -D BUILD_SHARED_LIBS=OFF         \
-              -D SPIRV_TOOLS_BUILD_STATIC=OFF  \
+              -D SPIRV_TOOLS_BUILD_STATIC=ON   \
               -D SPIRV-Headers_SOURCE_DIR=/usr \
               -G Ninja ..
       ;;
@@ -423,7 +423,7 @@ do
     cmake -D CMAKE_INSTALL_PREFIX=/usr \
           -D CMAKE_BUILD_TYPE=Release  \
           -D BUILD_TESTING=OFF         \
-          -D BUILD_SHARED_LIBS=OFF     \
+          -D BUILD_SHARED_LIBS=ON      \
           -D BUILD_EXAMPLES=OFF        \
           -G Ninja ..
     ninja
@@ -685,29 +685,36 @@ wget https://github.com/GPUOpen-LibrariesAndSDKs/AMF/releases/download/v1.5.3/AM
 tar xf AMF-headers-v1.5.3.tar.gz 
 cp -r amf-headers-v1.5.3/AMF/ /usr/local/include/
 
+# Libmpeghec
+cd /opt/builds
+cd build-mpeghec/
+git clone https://github.com/Fraunhofer-IIS/mpeghdec.git
+mkdir build
+cmake -S mpeghdec -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/opt/extra_tools/ -DBUILD_SHARED_LIBS=OFF \
+	-Dmpeghdec_BUILD_BINARIES=OFF -Dmpeghdec_BUILD_DOC=OFF -Dmpeghdec_SYMBOL_PREFIX=ON
+cmake --build build --config Release
+cmake --install build --config Release
+mv /opt/extra_tools/share/pkgconfig/mpeghdec.pc /opt/extra_tools/lib/pkgconfig/
 
 # FFmpeg -- required by Winedso (Wine). We build it statically so it will not be worth to provide it to our Wine builds ----------------
+#  Source: https://www.fr.linuxfromscratch.org/view/blfs-svn/multimedia/ffmpeg.html
+#  As of December 26th, 2026 Vulkan <  1.4.370 is now supported -- pushed/committed in FFmpeg (branch =release/8.1)
 cd /opt/builds
 wget http://techer.pascal.free.fr/download/ffmpeg-8.1-git-custom.tar.xz
 tar xf ffmpeg-8.1-git-custom.tar.xz
 cd ffmpeg-8.1-git-custom
-# Reverting a patch from master to get back to vulkan < 1.4.370 by default  (my fault after a wrong patch!)
-wget -qO- http://techer.pascal.free.fr/download/0001-avutil-hwcontext_vulkan-fix-build-with-Vulkan-Header.patch | patch -RtNp1
-# Apply this command to reach 1.4.370 requirements
-sed 's/VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME/"VK_KHR_portability_subset"/' -i libavutil/hwcontext_vulkan.c
 
-PKG_CONFIG_PATH=/opt/extra_tools/lib/pkgconfig/ PKG_CONFIG_LIBDIR=/opt/extra_tools/lib/pkgconfig/ \
+PKG_CONFIG_PATH=/opt/extra_tools/lib/pkgconfig/ PKG_CONFIG_LIBDIR=/opt/extra_tools/lib/pkgconfig/  \
 	./configure --prefix=/usr --libdir=/usr/lib/x86_64-linux-gnu --pkgconfigdir=/usr/share/pkgconfig \
 	--enable-optimizations --enable-autodetect --enable-gpl --enable-nonfree --enable-version3 --enable-vulkan \
 	--enable-lzma --enable-bzlib --enable-libdav1d --enable-bsfs --enable-demuxers --enable-decoders --enable-encoders \
-	--enable-network --enable-pixelutils --cc=gcc-11 --enable-openssl \
-	--enable-libfdk-aac --enable-libfdk-aac-dlopen --enable-encoder=libfdk_aac --disable-encoder=aac --enable-libopenh264 --enable-libopenh264-dlopen \
-	--enable-libmp3lame --enable-libopus --enable-libvorbis --enable-libx265  \
-	--enable-vulkan-static --enable-libaom --enable-libsvtav1 --enable-libvpx --extra-cflags="-static" --pkg-config-flags="--static" --extra-libs="-lstdc++ -lm -lpthread" \
-	--disable-programs --disable-doc --enable-inline-asm --enable-amf \
+	--enable-network --enable-pixelutils --cc=gcc-11 --enable-openssl --enable-libfdk-aac --enable-libfdk-aac-dlopen \
+	--enable-libopenh264 --enable-libopenh264-dlopen --enable-libmp3lame --enable-libopus --enable-libvorbis --enable-libx265 \
+	--enable-vulkan-static --enable-libaom --enable-libsvtav1 --enable-libvpx --extra-cflags="-static" --pkg-config-flags="--static" \
+	--extra-libs="-lstdc++ -lm -lpthread"  --disable-programs --disable-doc --enable-inline-asm --enable-amf \
 	--enable-protocol=https --enable-protocol=crypto --enable-protocol=rtmp --enable-protocol=file --enable-protocol=rtmps \
-	--enable-hwaccels --enable-parsers --enable-filters --enable-muxers --disable-decoder=vvc \
-	&& make -j\$(nproc) && make install
+	--enable-hwaccels --enable-parsers --enable-filters --enable-muxers --enable-libmpeghdec  && \
+	make -j\$(nproc) && make install
 
 # OpenXR --required and I don't really use it but will provide it ----------------------------------------------------------------------
 cd  /opt/builds
@@ -718,7 +725,7 @@ mkdir build && cd build
 cmake .. -DCMAKE_INSTALL_PREFIX=/usr/ -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_LIBDIR=/usr/lib/x86_64-linux-gnu/  -DHAVE_FILESYSTEM_WITHOUT_LIB=0
 make -j\$(nproc) && make install
 
-#rm -rf /opt/builds
+rm -rf /opt/builds
 
 
 }
