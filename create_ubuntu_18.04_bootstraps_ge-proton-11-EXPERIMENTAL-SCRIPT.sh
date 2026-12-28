@@ -696,6 +696,14 @@ cmake --build build --config Release
 cmake --install build --config Release
 mv /opt/extra_tools/share/pkgconfig/mpeghdec.pc /opt/extra_tools/lib/pkgconfig/
 
+# libxml2
+cd /opt/builds
+git clone --depth 1 -b v2.13.5  --recurse-submodules https://gitlab.gnome.org/GNOME/libxml2.git
+cd libxml2 && mkdir build && cd build
+cmake -DCMAKE_INSTALL_PREFIX=/opt/extra_tools -DCMAKE_INSTALL_LIBDIR=lib \
+  -DBUILD_SHARED_LIBS=OFF -DLIBXML2_WITH_PYTHON=OFF -DLIBXML2_WITH_TESTS=OFF -G Ninja ..
+ninja && ninja install
+
 # FFmpeg -- required by Winedso (Wine). We build it statically so it will not be worth to provide it to our Wine builds ----------------
 #  Source: https://www.fr.linuxfromscratch.org/view/blfs-svn/multimedia/ffmpeg.html
 #  As of December 26th, 2026 Vulkan <  1.4.370 is now supported -- pushed/committed in FFmpeg (branch =release/8.1)
@@ -713,7 +721,7 @@ PKG_CONFIG_PATH=/opt/extra_tools/lib/pkgconfig/ PKG_CONFIG_LIBDIR=/opt/extra_too
 	--enable-vulkan-static --enable-libaom --enable-libsvtav1 --enable-libvpx --extra-cflags="-static" --pkg-config-flags="--static" \
 	--extra-libs="-lstdc++ -lm -lpthread"  --disable-programs --disable-doc --enable-inline-asm --enable-amf \
 	--enable-protocol=https --enable-protocol=crypto --enable-protocol=rtmp --enable-protocol=file --enable-protocol=rtmps \
-	--enable-hwaccels --enable-parsers --enable-filters --enable-muxers --enable-libmpeghdec  && \
+	--enable-hwaccels --enable-parsers --enable-filters --enable-muxers --enable-libmpeghdec --enable-libxml2 && \
 	make -j\$(nproc) && make install
 
 # OpenXR --required and I don't really use it but will provide it ----------------------------------------------------------------------
@@ -725,7 +733,7 @@ mkdir build && cd build
 cmake .. -DCMAKE_INSTALL_PREFIX=/usr/ -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_LIBDIR=/usr/lib/x86_64-linux-gnu/  -DHAVE_FILESYSTEM_WITHOUT_LIB=0
 make -j\$(nproc) && make install
 
-rm -rf /opt/builds
+#rm -rf /opt/builds
 
 
 }
