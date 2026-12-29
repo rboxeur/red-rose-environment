@@ -152,6 +152,9 @@ export CFLAGS=" -O3 -march=znver2 -mmmx -mpopcnt -msse -msse2 -msse3 -mssse3 -ms
 
 export CXXFLAGS=" -O3 -march=znver2 -mmmx -mpopcnt -msse -msse2 -msse3 -mssse3 -msse4.1 -msse4.2 -mavx -mavx2 -msse4a -mfma -mbmi -mbmi2 -maes -mpclmul -madx -mabm -mclflushopt -mclwb -mclzero -mcx16 -mf16c -mfsgsbase -mfxsr -msahf -mlzcnt -mmovbe -mmwaitx -mprfchw -mrdpid -mrdrnd -mrdseed -msha -mwbnoinvd -mxsave -mxsavec -mxsaveopt -mxsaves --param l1-cache-size=32 --param l1-cache-line-size=64 --param l2-cache-size=512 -mtune=znver2 -fasynchronous-unwind-tables -Wformat -Wformat-security -dumpbase - -pipe  -ftree-vectorize -mfpmath=sse -fwrapv -fno-strict-aliasing -fno-stack-protector -mcmodel=small -Wno-unused-const-variable -fPIC -fno-lto "
 
+export CPPFLAGS=" -O3 -march=znver2 -mmmx -mpopcnt -msse -msse2 -msse3 -mssse3 -msse4.1 -msse4.2 -mavx -mavx2 -msse4a -mfma -mbmi -mbmi2 -maes -mpclmul -madx -mabm -mclflushopt -mclwb -mclzero -mcx16 -mf16c -mfsgsbase -mfxsr -msahf -mlzcnt -mmovbe -mmwaitx -mprfchw -mrdpid -mrdrnd -mrdseed -msha -mwbnoinvd -mxsave -mxsavec -mxsaveopt -mxsaves --param l1-cache-size=32 --param l1-cache-line-size=64 --param l2-cache-size=512 -mtune=znver2 -fasynchronous-unwind-tables -Wformat -Wformat-security -dumpbase - -pipe  -ftree-vectorize -mfpmath=sse -fwrapv -fno-strict-aliasing -fno-stack-protector -mcmodel=small -Wno-unused-const-variable -fPIC -fno-lto "
+
+
 export LDFLAGS=" -lpthread -Wl,-O1,--sort-common,--as-needed -Wl,--export-dynamic -fasynchronous-unwind-tables "
 
 # Regarding MinGW-w64:
@@ -440,20 +443,20 @@ meson setup build -Denable-docs=false --prefix=/usr/ --libdir=/usr/lib/x86_64-li
 meson compile -C build
 meson install -C build
 
-# libpcap -- required by Wine. Package provided by default is outdated ------------------------------------------------------------------
-cd /opt/builds
-cd libpcap-\${libpcap_version}/
-./configure --prefix=/usr --libdir=/usr/lib/x86_64-linux-gnu/ && make -j\$(nproc) && make -j\$(nproc) install
-
 # libgpg-error -- required by Wine. Package provided by default is outdated -------------------------------------------------------------
 cd /opt/builds 
 cd libgpg-error-\${libgpg_error_version}
-./configure --prefix=/usr --libdir=/usr/lib/x86_64-linux-gnu/ && make -j\$(nproc) && make -j\$(nproc) install
+./configure --prefix=/usr --libdir=/usr/lib/x86_64-linux-gnu/ --enable-install-gpg-error-config --disable-nls --disable-doc --disable-tests && make -j\$(nproc) && make -j\$(nproc) install
 
 # libgcrypt -- required by Wine. Package provided by default is outdated ----------------------------------------------------------------
 cd /opt/builds 
 cd libgcrypt-\${libgcrypt_version}
-./configure --prefix=/usr --libdir=/usr/lib/x86_64-linux-gnu/ && make -j\$(nproc) && make -j\$(nproc) install
+./configure --prefix=/usr --libdir=/usr/lib/x86_64-linux-gnu/ --enable-asm --disable-doc --enable-optimization --disable-jent-support --with-capabilities && make -j\$(nproc) && make -j\$(nproc) install
+
+# libpcap -- required by Wine. Package provided by default is outdated ------------------------------------------------------------------
+cd /opt/builds
+cd libpcap-\${libpcap_version}/
+./configure --prefix=/usr --libdir=/usr/lib/x86_64-linux-gnu/ --enable-usb --enable-netmap --enable-bluetooth --enable-dbus --enable-rdma && make -j\$(nproc) && make -j\$(nproc) install
 
 # Additional packages: vosk, piper and ossv4 -- required by Wine. Package provided by default is outdated ------------------------------
 # ------------------------------------------
@@ -533,9 +536,12 @@ ninja && ninja install
 
 # SVTA1
 cd /opt/builds
-wget https://gitlab.com/AOMediaCodec/SVT-AV1/-/archive/v4.3.0/SVT-AV1-v4.3.0.tar.gz
-tar xf SVT-AV1-v4.3.0.tar.gz
-cd SVT-AV1-v4.3.0
+#wget https://gitlab.com/AOMediaCodec/SVT-AV1/-/archive/v4.3.0/SVT-AV1-v4.3.0.tar.gz
+#tar xf SVT-AV1-v4.3.0.tar.gz
+#cd SVT-AV1-v4.3.0
+git clone --recurse-submodules https://github.com/AOMediaCodec/SVT-AV1.git
+cd SVT-AV1
+git checkout 997cac9ccb55ca91e763019df61d89e5981a490e
 mkdir build &&
 cd    build &&
 cmake -D CMAKE_INSTALL_PREFIX=/opt/extra_tools/   \
@@ -721,7 +727,7 @@ PKG_CONFIG_PATH=/opt/extra_tools/lib/pkgconfig/ PKG_CONFIG_LIBDIR=/opt/extra_too
 	--enable-vulkan-static --enable-libaom --enable-libsvtav1 --enable-libvpx --extra-cflags="-static" --pkg-config-flags="--static" \
 	--extra-libs="-lstdc++ -lm -lpthread"  --disable-programs --disable-doc --enable-inline-asm --enable-amf \
 	--enable-protocol=https --enable-protocol=crypto --enable-protocol=rtmp --enable-protocol=file --enable-protocol=rtmps \
-	--enable-hwaccels --enable-parsers --enable-filters --enable-muxers --enable-libmpeghdec --enable-libxml2 && \
+	--enable-hwaccels --enable-parsers --enable-filters --enable-muxers --enable-libmpeghdec --enable-libxml2 --enable-vdpau && \
 	make -j\$(nproc) && make install
 
 # OpenXR --required and I don't really use it but will provide it ----------------------------------------------------------------------
