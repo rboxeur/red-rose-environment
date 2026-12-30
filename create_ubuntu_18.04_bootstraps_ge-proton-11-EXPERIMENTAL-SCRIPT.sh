@@ -165,6 +165,7 @@ export LDFLAGS=" -lpthread -Wl,-O1,--sort-common,--as-needed -Wl,--export-dynami
 
 gnutls_version=3.8.13;
 libpcap_version=1.11.1;
+libglvnd_version=1.7.0;
 libgpg_error_version=1.59;
 libgcrypt_version=1.10.4;
 libtasn1_version=4.21.0;
@@ -190,6 +191,7 @@ wget -O libxkbcommon.tar.gz https://github.com/xkbcommon/libxkbcommon/archive/\$
 wget -O wayland.tar.xz https://gitlab.freedesktop.org/wayland/wayland/-/releases/\${wayland_version}/downloads/wayland-\${wayland_version}.tar.xz
 wget -O wayland-protocols.tar.xz https://gitlab.freedesktop.org/wayland/wayland-protocols/-/releases/\${wayland_protocols_version}/downloads/wayland-protocols-\${wayland_protocols_version}.tar.xz
 wget -O libpcap.tar.gz https://www.tcpdump.org/release/libpcap-\${libpcap_version}.tar.gz
+wget -O libglvnd.tar.gz https://gitlab.freedesktop.org/glvnd/libglvnd/-/archive/v\${libglvnd_version}/libglvnd-v\${libglvnd_version}.tar.gz
 wget -O libgpg-error.tar.bz2 https://www.gnupg.org/ftp/gcrypt/libgpg-error/libgpg-error-\${libgpg_error_version}.tar.bz2
 wget -O libgcrypt.tar.bz2 https://www.gnupg.org/ftp/gcrypt/libgcrypt/libgcrypt-\${libgcrypt_version}.tar.bz2
 wget -O openssl.tar.gz https://github.com/openssl/openssl/releases/download/openssl-\${openssl_version}/openssl-\${openssl_version}.tar.gz
@@ -219,6 +221,7 @@ tar xf nspr.tar.gz
 tar xf nss.tar.gz
 tar xf p11kit.tar.xz
 tar xf gnutls.tar.xz
+tar xf libglvnd.tar.gz
 
 # Nasm ---------------------------------------------------------------------------------------------------------------------------------
 cd /opt/builds
@@ -238,8 +241,6 @@ make -j\$(nproc) && make install
 
 
 ######################################### Nettle + Libunistring + Libtasn1 + Nspr + Nss + P11-kit + GnuTLS #############################
-#
-#
 
 # Nettle 
 cd /opt/builds
@@ -331,7 +332,7 @@ cd /opt/builds
 #wget http://techer.pascal.free.fr/download/vulkan-sdk-\${vulkan_sdk_version}--ubuntu-18.04-amd64.tar.xz
 #tar xf vulkan-sdk-\${vulkan_sdk_version}--ubuntu-18.04-amd64.tar.xz -C /
 
-rm -vf /usr/lib/x86_64-linux-gnu/*vulkan*
+rm -vf /usr/lib/x86_64-linux-gnu/libvulkan*
 
 cat > vulkan-sdk-\${vulkan_sdk_version}-list << __EOF__
 Vulkan-Headers/archive/vulkan-sdk-\${vulkan_sdk_version}/Vulkan-Headers-vulkan-sdk-\${vulkan_sdk_version}.tar.gz
@@ -405,6 +406,8 @@ cmake -D CMAKE_INSTALL_PREFIX=/usr \
 # Source: https://glfs-book.github.io/glfs/core/opencl-sdk.html
 cd /opt/builds
 
+rm -vf /usr/lib/x86_64-linux-gnu/libOpenCL*
+
 cat > opencl-sdk-list-\${opencl_sdk_version} << __EOF__
 OpenCL-Headers/archive/v\${opencl_sdk_version}/OpenCL-Headers-\${opencl_sdk_version}.tar.gz
 OpenCL-CLHPP/archive/v\${opencl_sdk_version}/OpenCL-CLHPP-\${opencl_sdk_version}.tar.gz
@@ -442,6 +445,35 @@ wget -qO- https://www.linuxfromscratch.org/glfs/view/dev/download/libxkbcommon/l
 meson setup build -Denable-docs=false --prefix=/usr/ --libdir=/usr/lib/x86_64-linux-gnu/ --buildtype=release
 meson compile -C build
 meson install -C build
+
+# Libglvnd -- provided by default but not sure if patched. So we rebuild it ------------------------------------------------------------
+cd /opt/builds
+cd libglvnd-v\${libglvnd_version}
+wget -qO- https://www.linuxfromscratch.org/glfs/view/dev/download/libglvnd/libglvnd-v1.7.0-ext_device-1.patch | patch -tNp1
+mkdir build &&
+cd    build &&
+meson setup --prefix=/usr       \
+            --buildtype=release \
+            -D hgl=false   
+ninja && ninja install
+
+# Glu
+cd /opt/builds
+wget https://archive.mesa3d.org/glu/glu-9.0.3.tar.xz
+tar xf glu-9.0.3.tar.xz
+cd glu-9.0.3
+mkdir build &&
+cd    build &&
+meson setup --prefix=/usr                       \
+            --buildtype=release                         \
+            --default-library=shared                    \
+            \$(pkgconf opengl || echo -D gl_provider=gl) \
+            ..
+ninja && ninja install
+
+# Delete some stuff before going ahead -------------------------------------------------------------------------------------------------
+# Those librairies will be provided in our Wine builds
+rm -vf /usr/lib/x86_64-linux-gnu/lib{pcap,gcrypt,gpg-error}*
 
 # libgpg-error -- required by Wine. Package provided by default is outdated -------------------------------------------------------------
 cd /opt/builds 
@@ -727,7 +759,7 @@ PKG_CONFIG_PATH=/opt/extra_tools/lib/pkgconfig/ PKG_CONFIG_LIBDIR=/opt/extra_too
 	--enable-vulkan-static --enable-libaom --enable-libsvtav1 --enable-libvpx --extra-cflags="-static" --pkg-config-flags="--static" \
 	--extra-libs="-lstdc++ -lm -lpthread"  --disable-programs --disable-doc --enable-inline-asm --enable-amf \
 	--enable-protocol=https --enable-protocol=crypto --enable-protocol=rtmp --enable-protocol=file --enable-protocol=rtmps \
-	--enable-hwaccels --enable-parsers --enable-filters --enable-muxers --enable-libmpeghdec --enable-libxml2 --enable-vdpau && \
+	--enable-hwaccels --enable-parsers --enable-filters --enable-muxers --enable-libmpeghdec --enable-libxml2 && \
 	make -j\$(nproc) && make install
 
 # OpenXR --required and I don't really use it but will provide it ----------------------------------------------------------------------
