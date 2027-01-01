@@ -148,14 +148,20 @@ function install_buildenv() {
 export PATH=/usr/local/bin/:\$PATH 
 #export CFLAGS=-O2 CXXFLAGS=-O2 
 
+cat << __EOF__ > /root/myflags.cfg
+#
+# Flags for Dell Gaming Laptop G5 SE 5505
+# CPU = Ryzen 4600H
 export CFLAGS=" -O3 -march=znver2 -mmmx -mpopcnt -msse -msse2 -msse3 -mssse3 -msse4.1 -msse4.2 -mavx -mavx2 -msse4a -mfma -mbmi -mbmi2 -maes -mpclmul -madx -mabm -mclflushopt -mclwb -mclzero -mcx16 -mf16c -mfsgsbase -mfxsr -msahf -mlzcnt -mmovbe -mmwaitx -mprfchw -mrdpid -mrdrnd -mrdseed -msha -mwbnoinvd -mxsave -mxsavec -mxsaveopt -mxsaves --param l1-cache-size=32 --param l1-cache-line-size=64 --param l2-cache-size=512 -mtune=znver2 -fasynchronous-unwind-tables -Wformat -Wformat-security -dumpbase - -pipe  -ftree-vectorize -mfpmath=sse -fwrapv -fno-strict-aliasing -fno-stack-protector -mcmodel=small -Wno-int-conversion -Wno-pointer-to-int-cast -Wno-unused-const-variable -fPIC -fno-lto "
 
 export CXXFLAGS=" -O3 -march=znver2 -mmmx -mpopcnt -msse -msse2 -msse3 -mssse3 -msse4.1 -msse4.2 -mavx -mavx2 -msse4a -mfma -mbmi -mbmi2 -maes -mpclmul -madx -mabm -mclflushopt -mclwb -mclzero -mcx16 -mf16c -mfsgsbase -mfxsr -msahf -mlzcnt -mmovbe -mmwaitx -mprfchw -mrdpid -mrdrnd -mrdseed -msha -mwbnoinvd -mxsave -mxsavec -mxsaveopt -mxsaves --param l1-cache-size=32 --param l1-cache-line-size=64 --param l2-cache-size=512 -mtune=znver2 -fasynchronous-unwind-tables -Wformat -Wformat-security -dumpbase - -pipe  -ftree-vectorize -mfpmath=sse -fwrapv -fno-strict-aliasing -fno-stack-protector -mcmodel=small -Wno-unused-const-variable -fPIC -fno-lto "
 
 export CPPFLAGS=" -O3 -march=znver2 -mmmx -mpopcnt -msse -msse2 -msse3 -mssse3 -msse4.1 -msse4.2 -mavx -mavx2 -msse4a -mfma -mbmi -mbmi2 -maes -mpclmul -madx -mabm -mclflushopt -mclwb -mclzero -mcx16 -mf16c -mfsgsbase -mfxsr -msahf -mlzcnt -mmovbe -mmwaitx -mprfchw -mrdpid -mrdrnd -mrdseed -msha -mwbnoinvd -mxsave -mxsavec -mxsaveopt -mxsaves --param l1-cache-size=32 --param l1-cache-line-size=64 --param l2-cache-size=512 -mtune=znver2 -fasynchronous-unwind-tables -Wformat -Wformat-security -dumpbase - -pipe  -ftree-vectorize -mfpmath=sse -fwrapv -fno-strict-aliasing -fno-stack-protector -mcmodel=small -Wno-unused-const-variable -fPIC -fno-lto "
 
-
 export LDFLAGS=" -lpthread -Wl,-O1,--sort-common,--as-needed -Wl,--export-dynamic -fasynchronous-unwind-tables "
+__EOF__
+
+source /root/myflags.cfg
 
 # Regarding MinGW-w64:
 #  This is MinGW-w64 from December 22, 2026 built against gcc-11.5.0
@@ -163,11 +169,11 @@ export LDFLAGS=" -lpthread -Wl,-O1,--sort-common,--as-needed -Wl,--export-dynami
 # commit = 6163d8d39cb3b36e6fd4e2dd95cd80745140f0af
 # BUT I keep name '12.0.0.r458.g03d8a40f5' for legacy reasons
 
-gnutls_version=3.8.13;
+gnutls_version=3.8.14;
 libpcap_version=1.11.1;
 libglvnd_version=1.7.0;
-libgpg_error_version=1.59;
-libgcrypt_version=1.10.4;
+libgpg_error_version=1.62;
+libgcrypt_version=1.12.5;
 libtasn1_version=4.21.0;
 libunistring_version=1.4.2;
 libxkbcommon_version=d1442aaa6b635551182e83c3b55037f4c118c962;
@@ -475,20 +481,40 @@ ninja && ninja install
 # Those librairies will be provided in our Wine builds
 rm -vf /usr/lib/x86_64-linux-gnu/lib{pcap,gcrypt,gpg-error}*
 
-# libgpg-error -- required by Wine. Package provided by default is outdated -------------------------------------------------------------
+# libgpg-error -- required by libgcrypt so then Wine. Package provided by default is outdated -------------------------------------------
+#  * libgpg-error is built statically
+#  * libgcrypt is then linked to libgpg-error
+#  => Since only libgcrypt is required for Wine runtime, this way we go from 2 required shared librairies to only 1!
 cd /opt/builds 
 cd libgpg-error-\${libgpg_error_version}
-./configure --prefix=/usr --libdir=/usr/lib/x86_64-linux-gnu/ --enable-install-gpg-error-config --disable-nls --disable-doc --disable-tests && make -j\$(nproc) && make -j\$(nproc) install
+/autogen.sh
+./configure --prefix=/opt/extra_tools/ --libdir=/opt/extra_tools/lib/ --enable-static --disable-shared --enable-install-gpg-error-config --disable-nls \
+	--disable-doc --disable-tests --with-pic --enable-ld-version-script --disable-rpath && make -j\$(nproc) && make -j\$(nproc) install
 
 # libgcrypt -- required by Wine. Package provided by default is outdated ----------------------------------------------------------------
 cd /opt/builds 
 cd libgcrypt-\${libgcrypt_version}
-./configure --prefix=/usr --libdir=/usr/lib/x86_64-linux-gnu/ --enable-asm --disable-doc --enable-optimization --disable-jent-support --with-capabilities && make -j\$(nproc) && make -j\$(nproc) install
+./autogen.sh
+
+GPG_ERROR_CFLAGS="\$(/opt/extra_tools/bin/gpg-error-config --cflags)";
+GPG_ERROR_LIBS="\$(/opt/extra_tools/bin/gpg-error-config --libs)" ;
+GPG_ERROR_MT_CFLAGS="\$(/opt/extra_tools/bin/gpg-error-config --mt --cflags)" 
+GPG_ERROR_MT_LIBS="\$(/opt/extra_tools/bin/gpg-error-config --mt --libs)" 
+
+GPGRT_CONFIG=/opt/extra_tools/bin/gpgrt-config \
+	./configure --prefix=/usr --libdir=/usr/lib/x86_64-linux-gnu/ --enable-asm --disable-doc --enable-optimization \
+		--disable-jent-support --without-capabilities  --with-pic --with-libgpg-error-prefix=/opt/extra_tools/ && \
+	make -j\$(nproc) GPG_ERROR_CFLAGS="\$(/opt/extra_tools/bin/gpg-error-config --cflags)" \
+		GPG_ERROR_LIBS="\$(/opt/extra_tools/bin/gpg-error-config --libs)" \
+		GPG_ERROR_MT_CFLAGS="\$(/opt/extra_tools/bin/gpg-error-config --mt --cflags)" \
+		GPG_ERROR_MT_LIBS="\$(/opt/extra_tools/bin/gpg-error-config --mt --libs)" \
+	&& make -j\$(nproc) install
 
 # libpcap -- required by Wine. Package provided by default is outdated ------------------------------------------------------------------
 cd /opt/builds
 cd libpcap-\${libpcap_version}/
-./configure --prefix=/usr --libdir=/usr/lib/x86_64-linux-gnu/ --enable-usb --enable-netmap --enable-bluetooth --enable-dbus --enable-rdma && make -j\$(nproc) && make -j\$(nproc) install
+./configure --prefix=/usr --libdir=/usr/lib/x86_64-linux-gnu/ --enable-usb --enable-netmap --enable-bluetooth --enable-dbus --enable-rdma \
+	&& make -j\$(nproc) && make -j\$(nproc) install
 
 # Additional packages: vosk, piper and ossv4 -- required by Wine. Package provided by default is outdated ------------------------------
 # ------------------------------------------
@@ -559,7 +585,7 @@ mkdir build &&
 cd    build &&
 cmake -D CMAKE_INSTALL_PREFIX=/opt/extra_tools/ \
       -D CMAKE_BUILD_TYPE=Release  \
-      -D BUILD_SHARED_LIBS=OFF      \
+      -D BUILD_SHARED_LIBS=OFF     \
       -D ENABLE_EXAMPLES=OFF       \
       -D ENABLE_TESTS=OFF          \
       -D ENABLE_DOCS=OFF           \
@@ -568,18 +594,15 @@ ninja && ninja install
 
 # SVTA1
 cd /opt/builds
-#wget https://gitlab.com/AOMediaCodec/SVT-AV1/-/archive/v4.3.0/SVT-AV1-v4.3.0.tar.gz
-#tar xf SVT-AV1-v4.3.0.tar.gz
-#cd SVT-AV1-v4.3.0
 git clone --recurse-submodules https://github.com/AOMediaCodec/SVT-AV1.git
 cd SVT-AV1
-git checkout 997cac9ccb55ca91e763019df61d89e5981a490e
+git checkout 2b58f5bf1c63c14972979094cb7eed2f99f6a1ad
 mkdir build &&
 cd    build &&
 cmake -D CMAKE_INSTALL_PREFIX=/opt/extra_tools/   \
       -D CMAKE_BUILD_TYPE=Release    \
       -D CMAKE_SKIP_INSTALL_RPATH=ON \
-      -D BUILD_SHARED_LIBS=OFF        \
+      -D BUILD_SHARED_LIBS=OFF       \
       -G Ninja .. &&
 ninja && ninja install
 
@@ -736,7 +759,7 @@ mv /opt/extra_tools/share/pkgconfig/mpeghdec.pc /opt/extra_tools/lib/pkgconfig/
 
 # libxml2
 cd /opt/builds
-git clone --depth 1 -b v2.13.5  --recurse-submodules https://gitlab.gnome.org/GNOME/libxml2.git
+git clone --recurse-submodules -b 2.13 https://gitlab.gnome.org/GNOME/libxml2.git
 cd libxml2 && mkdir build && cd build
 cmake -DCMAKE_INSTALL_PREFIX=/opt/extra_tools -DCMAKE_INSTALL_LIBDIR=lib \
   -DBUILD_SHARED_LIBS=OFF -DLIBXML2_WITH_PYTHON=OFF -DLIBXML2_WITH_TESTS=OFF -G Ninja ..
